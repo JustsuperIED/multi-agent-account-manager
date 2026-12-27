@@ -1,5 +1,6 @@
 use super::manifest::*;
-use crate::agent_plugins::sandbox::SandboxRuntime;
+use super::rpc::{Rpc, Values, MAX_STEPS};
+use super::ExtensionRuntime;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, fs, path::PathBuf};
@@ -28,12 +29,16 @@ struct Panel {
 struct Outcome {
     storage: Data,
     output: Option<Panel>,
-    prompt: Option<String>,
+    rpc: Option<Rpc>,
+    #[serde(default)]
+    reply: Value,
 }
 
 struct Pending {
     token: String,
-    prompt: Option<String>,
+    rpc: Option<Rpc>,
+    target_digest: Option<String>,
+    steps: usize,
     since: std::time::Instant,
 }
 
@@ -70,6 +75,16 @@ pub enum Request {
         #[serde(default)]
         input: Option<String>,
     },
+    SubmitView {
+        id: String,
+        token: String,
+        action: String,
+        values: Values,
+    },
+    ApproveCommand {
+        id: String,
+        token: String,
+    },
     Approve {
         id: String,
         token: String,
@@ -100,7 +115,7 @@ pub enum Request {
 pub struct Host {
     dir: PathBuf,
     installed: BTreeMap<String, Installed>,
-    active: BTreeMap<String, SandboxRuntime>,
+    active: BTreeMap<String, ExtensionRuntime>,
     errors: BTreeMap<String, String>,
     last_event: BTreeMap<String, Panel>,
     pending: BTreeMap<String, Pending>,
@@ -186,8 +201,8 @@ impl Host {
         Ok(())
     }
 
-    fn call(&mut self, id: &str, args: Value) -> Result<Option<Panel>, String> {
-        let interactive = args["op"] == "run";
+    fn dispatch(&mut self, id: &str, args: Value) -> Result<Outcome, String> {
+        let interactive = args["op"] == "run" || args["op"] == "resume";
         let result = self
             .active
             .get(id)
@@ -196,6 +211,12 @@ impl Host {
         let out: Outcome =
             serde_json::from_value(result).map_err(|e| format!("扩展输出无效：{e}"))?;
         let record = self.get(id)?;
+        if let Some(rpc) = &out.rpc {
+            if !interactive {
+                return Err("只有交互命令可以请求宿主，导出命令不可嵌套调用".into());
+            }
+            rpc.validate(&record.package.manifest)?;
+        }
         if out.storage != record.storage {
             if !record
                 .package
@@ -215,33 +236,110 @@ impl Host {
                 return Err("扩展存储超过配额".into());
             }
             let mut updated = record.clone();
-            updated.storage = out.storage;
+            updated.storage = out.storage.clone();
             self.save(updated)?;
         }
-        if let Some(prompt) = out.prompt {
-            if !interactive
-                || !self
-                    .get(id)?
-                    .package
-                    .manifest
-                    .permissions
-                    .contains(&Permission::Invoke)
-            {
-                return Err("只有获授权的交互命令可以请求 Agent".into());
+        Ok(out)
+    }
+
+    fn call(&mut self, id: &str, args: Value) -> Result<Option<Panel>, String> {
+        Ok(self.dispatch(id, args)?.output)
+    }
+
+    fn target(&self, caller: &str, command: &str) -> Result<&Installed, String> {
+        let (id, _) = command.rsplit_once('.').ok_or("命令格式错误")?;
+        let target = self.get(id)?;
+        if caller == id || !target.enabled || self.pending.contains_key(id) {
+            return Err("目标扩展停用或忙碌".into());
+        }
+        if !target
+            .package
+            .manifest
+            .contributes
+            .commands
+            .iter()
+            .any(|c| {
+                c.command == command && c.export_to.contains(caller) && c.menu != Menu::ChatMessage
+            })
+        {
+            return Err("目标扩展未向本扩展开放该命令".into());
+        }
+        Ok(target)
+    }
+
+    fn exported(
+        &mut self,
+        caller: &str,
+        command: &str,
+        args: Value,
+        digest: &str,
+    ) -> Result<Value, String> {
+        let target = self.target(caller, command)?;
+        if target.digest != digest {
+            return Err("目标扩展已更新".into());
+        }
+        let id = target.package.manifest.id.clone();
+        let result = self
+            .activate(&id)
+            .and_then(|_| self.dispatch(&id, json!({"op":"export","command":command,"args":args})));
+        // Never return private diagnostics or UI output to the calling extension.
+        self.report(&id, result)
+            .map(|out| out.reply)
+            .map_err(|_| "目标命令执行失败".into())
+    }
+
+    fn interact(&mut self, id: &str, mut args: Value, mut steps: usize) -> Result<Value, String> {
+        let welcome = self.activate(id);
+        let welcome = self.report(id, welcome)?;
+        loop {
+            let result = self.dispatch(id, args);
+            let out = self.report(id, result)?;
+            let Some(rpc) = out.rpc else {
+                return Ok(json!({"id":id, "panel":out.output.or(welcome)}));
+            };
+            if steps >= MAX_STEPS {
+                self.stop(id);
+                return Err(format!("单条命令最多发起 {MAX_STEPS} 次宿主请求"));
             }
-            if prompt.trim().is_empty() || prompt.len() > 64 * 1024 {
-                return Err("Agent 提示词为空或超过 64 KiB".into());
+            steps += 1;
+            // Re-check both sides on confirmation. A replacement package may
+            // have the same unsigned ID but must not inherit a pending approval.
+            let target_digest = if let Rpc::Command { command, .. } = &rpc {
+                match self.target(id, command) {
+                    Ok(target) => Some(target.digest.clone()),
+                    Err(error) => {
+                        args = json!({"op":"resume", "error":error});
+                        continue;
+                    }
+                }
+            } else {
+                None
+            };
+            let token = uuid::Uuid::new_v4().to_string();
+            let mut approval = serde_json::to_value(&rpc).map_err(|e| e.to_string())?;
+            approval["token"] = json!(token);
+            if let Some(digest) = &target_digest {
+                approval["digest"] = json!(digest);
             }
             self.pending.insert(
                 id.to_owned(),
                 Pending {
-                    token: uuid::Uuid::new_v4().to_string(),
-                    prompt: Some(prompt),
+                    token,
+                    rpc: Some(rpc),
+                    target_digest,
+                    steps,
                     since: std::time::Instant::now(),
                 },
             );
+            return Ok(json!({"id":id, "panel":null, "approval":approval}));
         }
-        Ok(out.output)
+    }
+
+    fn pending(&self, id: &str, token: &str) -> Result<&Pending, String> {
+        self.pending
+            .get(id)
+            .filter(|p| p.token == token)
+            .ok_or_else(|| "请求已取消或过期".into())
     }
 
     fn activate(&mut self, id: &str) -> Result<Option<Panel>, String> {
@@ -263,7 +361,7 @@ impl Host {
         };
         let args = json!({"op":"activate", "manifest":manifest, "settings":manifest.settings(&record.settings)?,
             "storage":record.storage, "providers":providers});
-        let vm = SandboxRuntime::new(&record.package.script())?;
+        let vm = ExtensionRuntime::new(&record.package.script())?;
         self.active.insert(id.to_owned(), vm);
         self.call(id, args)
     }
@@ -279,11 +377,7 @@ impl Host {
         self.errors.remove(id);
     }
 
-    fn report(
-        &mut self,
-        id: &str,
-        result: Result<Option<Panel>, String>,
-    ) -> Result<Option<Panel>, String> {
+    fn report<T>(&mut self, id: &str, result: Result<T, String>) -> Result<T, String> {
         if let Err(err) = &result {
             self.active.remove(id);
             self.errors
@@ -356,16 +450,7 @@ impl Host {
             }
             json!({"input":text})
         };
-        let result = self.activate(&id).and_then(|welcome| {
-            self.call(&id, json!({"op":"run","command":command,"args":args}))
-                .map(|panel| panel.or(welcome))
-        });
-        let panel = self.report(&id, result)?;
-        let approval = self
-            .pending
-            .get(&id)
-            .map(|p| json!({"token":p.token,"prompt":p.prompt}));
-        Ok(json!({"id":id,"panel":panel,"approval":approval}))
+        self.interact(&id, json!({"op":"run","command":command,"args":args}), 0)
     }
 
     pub fn handle(&mut self, request: Request) -> Result<Value, String> {
@@ -447,13 +532,55 @@ impl Host {
                 input,
             } => return self.run(command, message, input),
             Request::Approve { .. } => return Err("需要由管理页面确认".into()),
+            Request::SubmitView {
+                id,
+                token,
+                action,
+                values,
+            } => {
+                let pending = self.pending(&id, &token)?;
+                pending
+                    .rpc
+                    .as_ref()
+                    .ok_or("请求已处理")?
+                    .check_view(&action, &values)?;
+                let steps = pending.steps;
+                self.pending.remove(&id);
+                return self.interact(
+                    &id,
+                    json!({"op":"resume","value":{"action":action,"values":values}}),
+                    steps,
+                );
+            }
+            Request::ApproveCommand { id, token } => {
+                let pending = self.pending(&id, &token)?;
+                let Some(Rpc::Command { command, args }) = &pending.rpc else {
+                    return Err("请求类型不匹配".into());
+                };
+                let (command, args, digest, steps) = (
+                    command.clone(),
+                    args.clone(),
+                    pending.target_digest.clone().ok_or("缺少目标摘要")?,
+                    pending.steps,
+                );
+                self.pending.remove(&id);
+                let next = match self.exported(&id, &command, args, &digest) {
+                    Ok(value) => json!({"op":"resume","value":value}),
+                    Err(error) => json!({"op":"resume","error":error}),
+                };
+                return self.interact(&id, next, steps);
+            }
             Request::Take { id, token } => {
                 let pending = self
                     .pending
                     .get_mut(&id)
                     .filter(|p| p.token == token)
                     .ok_or("请求已过期")?;
-                let prompt = pending.prompt.take().ok_or("请求已处理")?;
+                let Some(Rpc::Agent { prompt }) = &pending.rpc else {
+                    return Err("请求类型不匹配或已处理".into());
+                };
+                let prompt = prompt.clone();
+                pending.rpc = None;
                 pending.since = std::time::Instant::now();
                 return Ok(Value::String(prompt));
             }
@@ -467,17 +594,16 @@ impl Host {
                 if !self
                     .pending
                     .get(&id)
-                    .is_some_and(|p| p.token == token && p.prompt.is_none())
+                    .is_some_and(|p| p.token == token && p.rpc.is_none())
                 {
                     return Err("请求已取消或过期".into());
                 }
-                self.pending.remove(&id);
+                let steps = self.pending.remove(&id).ok_or("请求已过期")?.steps;
                 if text.len() > 256 * 1024 {
                     self.stop(&id);
                     return Err("Agent 回复超过 256 KiB".into());
                 }
-                let result = self.call(&id, json!({"op":"resume","text":text}));
-                return Ok(json!({"id":id,"panel":self.report(&id,result)?}));
+                return self.interact(&id, json!({"op":"resume","value":{"text":text}}), steps);
             }
             Request::AccountChanged { provider } => {
                 self.event(

@@ -3,7 +3,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::agent_plugins::sandbox::compile_or_get_bytecode;
+use super::preflight;
 
 pub type Data = BTreeMap<String, Value>;
 
@@ -27,6 +27,8 @@ pub struct Manifest {
     pub permissions: BTreeSet<Permission>,
     #[serde(default)]
     pub activation_events: BTreeSet<Event>,
+    #[serde(default)]
+    pub imports: BTreeSet<String>,
     pub contributes: Contributions,
 }
 
@@ -36,12 +38,18 @@ pub enum Permission {
     Selected,
     #[serde(rename = "chat.readSentMessages")]
     Sent,
+    #[serde(rename = "chat.readReceivedMessages")]
+    Received,
     #[serde(rename = "accounts.readActiveProvider")]
     Account,
     #[serde(rename = "agents.invoke")]
     Invoke,
     #[serde(rename = "agents.listProviders")]
     Providers,
+    #[serde(rename = "commands.call")]
+    Call,
+    #[serde(rename = "window.webview")]
+    Webview,
     #[serde(rename = "storage")]
     Storage,
 }
@@ -51,6 +59,7 @@ pub enum Permission {
 pub enum Event {
     OnStartupFinished,
     OnDidSendMessage,
+    OnDidReceiveMessage,
     OnDidChangeActiveAccount,
 }
 
@@ -80,6 +89,8 @@ pub struct Command {
     pub menu: Menu,
     #[serde(default)]
     pub keybinding: Option<String>,
+    #[serde(default, rename = "exportTo")]
+    pub export_to: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -90,14 +101,14 @@ pub struct Setting {
     pub default: Value,
 }
 
-fn token(s: &str) -> bool {
+pub(super) fn token(s: &str) -> bool {
     (1..=48).contains(&s.len())
         && s.as_bytes()[0].is_ascii_lowercase()
         && s.bytes()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
 }
 
-fn label(s: &str) -> bool {
+pub(super) fn label(s: &str) -> bool {
     !s.trim().is_empty() && s.chars().count() <= 60 && !s.chars().any(char::is_control)
 }
 
@@ -112,13 +123,15 @@ impl Setting {
     }
 }
 
+fn extension_id(id: &str) -> bool {
+    id.split_once('.')
+        .is_some_and(|(a, b)| token(a) && token(b) && a != "official")
+}
+
 impl Manifest {
     pub fn validate(&self) -> Result<(), String> {
         if self.schema != "diehao.extension/1"
-            || !self
-                .id
-                .split_once('.')
-                .is_some_and(|(a, b)| token(a) && token(b) && a != "official")
+            || !extension_id(&self.id)
             || !label(&self.name)
             || self.description.len() > 1024
             || self.version.split('.').count() != 3
@@ -131,12 +144,24 @@ impl Manifest {
         }
         if self.activation_events.contains(&Event::OnDidSendMessage)
             && !self.permissions.contains(&Permission::Sent)
+            || self.activation_events.contains(&Event::OnDidReceiveMessage)
+                && !self.permissions.contains(&Permission::Received)
             || self
                 .activation_events
                 .contains(&Event::OnDidChangeActiveAccount)
                 && !self.permissions.contains(&Permission::Account)
         {
             return Err("扩展没有声明事件所需的权限".into());
+        }
+        if self.imports.len() > 32
+            || self.imports.is_empty() == self.permissions.contains(&Permission::Call)
+            || self.imports.iter().any(|name| {
+                !name
+                    .rsplit_once('.')
+                    .is_some_and(|(id, cmd)| extension_id(id) && id != self.id && token(cmd))
+            })
+        {
+            return Err("跨扩展命令需要 commands.call 权限和 1 至 32 个有效的 imports 命令".into());
         }
         let contributions = &self.contributes;
         if contributions.commands.len() > 32
@@ -159,6 +184,14 @@ impl Manifest {
             }
             if c.menu == Menu::ChatMessage && !self.permissions.contains(&Permission::Selected) {
                 return Err("消息菜单需要 chat.readSelectedMessage 权限".into());
+            }
+            if c.export_to.len() > 32
+                || !c.export_to.is_empty() && c.menu == Menu::ChatMessage
+                || c.export_to
+                    .iter()
+                    .any(|id| !extension_id(id) || id == &self.id)
+            {
+                return Err("exportTo 需要明确指定其他扩展 ID，消息命令不可导出".into());
             }
             if let Some(binding) = &c.keybinding {
                 if c.menu == Menu::ChatMessage
@@ -207,7 +240,7 @@ impl Package {
         let pkg: Self = serde_json::from_str(raw).map_err(|e| format!("扩展包格式错误：{e}"))?;
         pkg.manifest.validate()?;
         // Preflight compiles only. Never run top-level extension code before consent.
-        compile_or_get_bytecode(&pkg.script())?;
+        preflight(&pkg.script())?;
         Ok((pkg, format!("{:x}", Sha256::digest(raw.as_bytes()))))
     }
 

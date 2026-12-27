@@ -1,7 +1,21 @@
 //! Workbench extensions are independent of account providers. Each QuickJS
-//! context is owned exclusively by the bounded worker, never by a UI task.
+//! context is owned by a desktop child or a bounded worker on mobile.
 mod host;
 mod manifest;
+mod rpc;
+
+#[cfg(all(desktop, not(test)))]
+mod process;
+#[cfg(any(not(desktop), test))]
+use crate::agent_plugins::sandbox::SandboxRuntime as ExtensionRuntime;
+#[cfg(all(desktop, not(test)))]
+pub(crate) use process::run_child;
+#[cfg(all(desktop, not(test)))]
+use process::{preflight, ExtensionRuntime};
+#[cfg(any(not(desktop), test))]
+fn preflight(script: &str) -> Result<(), String> {
+    crate::agent_plugins::sandbox::compile_or_get_bytecode(script).map(|_| ())
+}
 
 use host::Host;
 pub use host::Request;
@@ -13,7 +27,7 @@ use tokio::sync::oneshot;
 
 enum Job {
     Handle(Request, oneshot::Sender<Result<Value, String>>),
-    Sent(&'static str, String),
+    Chat(Event, &'static str, String),
     Shutdown(std::sync::mpsc::Sender<()>),
 }
 
@@ -46,12 +60,9 @@ impl Workbench {
                             };
                             let _ = reply.send(result);
                         }
-                        Job::Sent(scope, text) => {
+                        Job::Chat(event, scope, text) => {
                             if let Ok(h) = &mut host {
-                                h.event(
-                                    Event::OnDidSendMessage,
-                                    json!({"scope":scope, "text":text}),
-                                );
+                                h.event(event, json!({"scope":scope, "text":text}));
                             }
                         }
                         Job::Shutdown(done) => {
@@ -75,9 +86,17 @@ impl Workbench {
 
     // Never block chat delivery behind third-party code.
     pub fn sent(&self, scope: &'static str, text: &str) {
+        self.chat(Event::OnDidSendMessage, scope, text);
+    }
+
+    pub fn received(&self, scope: &'static str, text: &str) {
+        self.chat(Event::OnDidReceiveMessage, scope, text);
+    }
+
+    fn chat(&self, event: Event, scope: &'static str, text: &str) {
         if let Some(tx) = &self.0 {
             if text.len() <= 256 * 1024 {
-                let _ = tx.try_send(Job::Sent(scope, text.to_owned()));
+                let _ = tx.try_send(Job::Chat(event, scope, text.to_owned()));
             }
         }
     }

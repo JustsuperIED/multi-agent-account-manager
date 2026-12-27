@@ -1,0 +1,19 @@
+{
+  "name": "writing-desk",
+  "version": "1.0.0",
+  "private": true,
+  "main": "src/extension.ts",
+  "diehao": {
+    "schema": "diehao.extension/1",
+    "id": "sample.writing-desk",
+    "name": "写作台",
+    "description": "整理段落，预览文本。可选用「消息统计」1.1 版统计字数，无需账号。",
+    "permissions": ["window.webview", "commands.call"],
+    "imports": ["sample.message-lab.analyze"],
+    "contributes": {
+      "commands": [
+        { "command": "sample.writing-desk.open", "title": "打开写作台", "menu": "sidebar", "keybinding": "Alt+Shift+W" }
+      ]
+    }
+  }
+}

@@ -14,10 +14,11 @@ declare module "diehao" {
   export interface SelectedMessage { text: string }
   export interface CommandInput { input: string }
   export interface SentMessage { scope: "direct" | "group"; text: string }
+  export interface ReceivedMessage { scope: "direct" | "group"; text: string }
   export interface AccountChange { providerId: string | null }
   export namespace commands {
     function registerCommand<T = CommandInput>(id: string, handler: (args: T) => Result<Json | void>): Disposable;
-    /** Only commands registered in the same extension are callable. */
+    /** Remote commands require imports, exportTo and per-call approval. Returns the JSON result. */
     function executeCommand(id: string, args: Json): Promise<Json | void>;
   }
   export namespace tools {
@@ -25,11 +26,12 @@ declare module "diehao" {
     function executeTool(id: string, args: CommandInput): Promise<Json | void>;
   }
   export namespace agents {
-    /** One call per interactive command. The user reviews the prompt and selects the account. */
+    /** Await each call before starting the next. The user reviews the prompt and selects the account. */
     function invoke(args: {prompt: string}): Promise<{text: string}>;
     function listProviders(): Array<{id: string; name: string}>;
   }
   export namespace chat {
+    function onDidReceiveMessage(handler: (message: ReceivedMessage) => Result<void>): Disposable;
     function onDidSendMessage(handler: (message: SentMessage) => Result<void>): Disposable;
   }
   export namespace accounts {
@@ -38,7 +40,18 @@ declare module "diehao" {
   export namespace configuration {
     function get<T extends string | number | boolean>(key: string): T | undefined;
   }
+  export type ViewControl =
+    | { type: "heading" | "text"; text: string }
+    | { type: "input"; key: string; label: string; value?: string; multiline?: boolean }
+    | { type: "select"; key: string; label: string; value: string; options: string[] }
+    | { type: "button"; key: string; label: string }
+    | { type: "section"; label: string; controls: ViewControl[] };
   export namespace window {
+    /** Await one button press. The host renders these controls in a script-free iframe. */
+    function showWebviewPanel(view: { title: string; controls: ViewControl[] }): Promise<{
+      action: string;
+      values: Record<string, string>;
+    }>;
     function showInformationMessage(text: string): void;
     function showPanel(title: string, text: string): void;
   }

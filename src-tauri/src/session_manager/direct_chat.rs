@@ -1683,6 +1683,7 @@ impl SessionManager {
     pending_approval: Option<Option<DirectApprovalRequest>>,
     persist: bool,
   ) {
+    let mut extension_reply = None;
     let (snap, notify_info) = {
       let mut locked = self.inner.lock().await;
       let display_alias = locked
@@ -1787,6 +1788,9 @@ impl SessionManager {
         && msg.role == "assistant"
         && has_content
       {
+        if !msg.content.trim().is_empty() && msg.content.len() <= 256 * 1024 {
+          extension_reply = Some(msg.content.clone());
+        }
         let preview = Self::format_notification_preview(
           &msg.content, !msg.media.is_empty(), self.ui_english.load(Ordering::Relaxed),
         );
@@ -1885,6 +1889,11 @@ impl SessionManager {
       }
       (Self::snapshot_from_locked(&locked), notify_info)
     };
+    if let Some(text) = extension_reply {
+      if let Some(workbench) = app.try_state::<crate::workbench::Workbench>() {
+        workbench.received("direct", &text);
+      }
+    }
     self.emit_snapshot(app, &snap);
     if let Some((title, body)) = notify_info {
       self

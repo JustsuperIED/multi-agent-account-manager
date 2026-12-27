@@ -2,14 +2,16 @@ import { invoke } from "@tauri-apps/api/core";
 import { escapeHtml as esc, tHtml as tr, t } from "../i18n";
 import type { AccountKey, ManagerSnapshot } from "../types";
 import sample from "../../examples/message-lab.dhx.json?raw";
+import desk from "../../examples/writing-desk.dhx.json?raw";
+import { mountView, type Control } from "./webview";
 import "./workbench.css";
 
 type Menu = "commandPalette" | "chatMessage" | "sidebar" | "tool";
 type SettingValue = string | number | boolean;
-interface Command { command: string; title: string; menu: Menu; keybinding: string | null }
+interface Command { command: string; title: string; menu: Menu; keybinding: string | null; exportTo: string[] }
 interface Manifest {
   id: string; name: string; description: string; version: string;
-  permissions: string[]; activationEvents: string[];
+  permissions: string[]; activationEvents: string[]; imports: string[];
   contributes: { commands: Command[]; configuration: { key: string; title: string; default: SettingValue }[] };
 }
 interface Preview { manifest: Manifest; digest: string }
@@ -17,7 +19,12 @@ interface Installed extends Preview {
   lastEvent?: Output["panel"];
   enabled: boolean; active: boolean; error: string | null; settings: Record<string, SettingValue>;
 }
-interface Output { id: string; approval?: { token: string; prompt: string } | null; panel: { title?: string; text: string } | null }
+type Approval = { token: string } & (
+  | { kind: "agent"; prompt: string }
+  | { kind: "command"; command: string; args: unknown; digest: string }
+  | { kind: "view"; title: string; controls: Control[] }
+);
+interface Output { id: string; approval?: Approval | null; panel: { title?: string; text: string } | null }
 interface Snapshot { items: Installed[] }
 type Page =
   | { kind: "manage" }
@@ -27,15 +34,18 @@ type Page =
   | { kind: "settings"; item: Installed; values: Record<string, SettingValue> }
   | { kind: "remove"; item: Installed }
   | { kind: "input"; command: string; value: string }
-  | { kind: "approval"; id: string; prompt: string; token: string; account: string }
+  | { kind: "approval"; id: string; pending: Approval; account: string; values: Record<string, string> }
   | { kind: "output"; result: Output };
 
 const permissions: Record<string, string> = {
   "chat.readSelectedMessage": "仅在手动调用时读取选中的一条消息",
+  "chat.readReceivedMessages": "后台读取单聊和群聊中每条已完成的助手回复正文",
   "chat.readSentMessages": "后台读取你从单聊和群聊发送的每条新消息正文",
   "accounts.readActiveProvider": "切换账号时读取服务标识",
   "agents.invoke": "请求调用 Agent 并接收回复。每次发送前都要由你确认提示词和账号",
   "agents.listProviders": "获取已启用的服务名称与标识",
+  "window.webview": "展示交互面板并读取你在面板中提交的内容",
+  "commands.call": "经你逐次确认后向指定扩展发送参数并读取返回值",
   storage: "在本机保存本扩展的数据",
 };
 const menus: Record<Menu, string> = {
@@ -106,9 +116,13 @@ export function selectedMessage(button: HTMLElement, state: ManagerSnapshot) {
   return chat?.messages.find(m => m.id === wbMessage)?.content;
 }
 
-function permissionList(m: Manifest): string {
-  return m.permissions.length
-    ? `<ul class="wb-perms">${m.permissions.map(p => `<li>${tr(permissions[p] ?? p)}</li>`).join("")}</ul>`
+function permissionList(m: Manifest, includeCommands = true): string {
+  const grants = (includeCommands ? m.imports ?? [] : []).map(command => `<li>${tr("可请求调用")} · ${esc(command)}</li>`);
+  for (const c of includeCommands ? m.contributes.commands : []) {
+    if (c.exportTo?.length) grants.push(`<li>${esc(c.command)} · ${tr("允许以下扩展请求调用")} · ${esc(c.exportTo.join(", "))}</li>`);
+  }
+  return m.permissions.length || grants.length
+    ? `<ul class="wb-perms">${m.permissions.map(p => `<li>${tr(permissions[p] ?? p)}</li>`).join("")}${grants.join("")}</ul>`
     : `<div class="modal-hint">${tr("无需其他权限")}</div>`;
 }
 
@@ -152,7 +166,7 @@ export class WorkbenchView {
   private cancelApproval() {
     const p = this.page;
     if (p.kind === "approval") {
-      void request({op:"cancel", id:p.id, token:p.token}).catch(() => {});
+      void request({op:"cancel", id:p.id, token:p.pending.token}).catch(() => {});
     }
   }
 
@@ -199,11 +213,29 @@ export class WorkbenchView {
       const result = await request<Output>({ op: "run", command,
         message: c.menu === "chatMessage" && p.kind === "message" ? p.text : undefined,
         input: p.kind === "input" ? p.value : undefined });
-      if (result.approval) {
-        this.page = { kind: "approval", id: result.id, ...result.approval, account: "" };
-        if (this.closed) this.cancelApproval();
-      } else {
-        this.page = { kind: "output", result };
+      this.present(result);
+    });
+  }
+
+  private present(result: Output) {
+    if (result.approval) {
+      this.page = { kind: "approval", id: result.id, pending: result.approval, account: "", values: Object.create(null) };
+      if (this.closed) this.cancelApproval();
+    } else {
+      this.page = { kind: "output", result };
+    }
+  }
+
+  private respond(p: Extract<Page, {kind: "approval"}>, response: object) {
+    if (this.page !== p) return;
+    return this.task(async () => {
+      try {
+        const result = await request<Output>({ ...response, id: p.id, token: p.pending.token });
+        this.present(result);
+      } catch (error) {
+        this.cancelApproval();
+        this.page = { kind: "manage" };
+        throw error;
       }
     });
   }
@@ -211,15 +243,18 @@ export class WorkbenchView {
   private body(state: ManagerSnapshot): string {
     const p = this.page;
     switch (p.kind) {
-      case "manage":
+      case "manage": {
+        const lab = installed.find(i => i.manifest.id === "sample.message-lab");
         return `<div class="modal-desc">${tr("安装本地扩展，为命令面板、侧边栏和聊天消息添加操作。")}</div>
           <div class="wb-actions">
             ${action("pick", t("导入 .dhx.json"), "", "primary")}
-            ${!installed.some(i => i.manifest.id === "sample.message-lab") ? action("demo", t("试用示例 · 消息统计")) : ""}
+            ${!lab || lab.manifest.version === "1.0.0" ? action("demo", t(lab ? "更新示例 · 消息统计" : "试用示例 · 消息统计")) : ""}
+            ${!installed.some(i => i.manifest.id === "sample.writing-desk") ? action("desk", t("试用示例 · 写作台")) : ""}
             <input hidden type="file" accept=".json" id="wb-package">
           </div>
           <div class="plugins-scroll-list">${installed.map(card).join("") ||
             `<div class="wb-empty">${tr("暂无工作台扩展。可以先试用消息统计，体验从聊天消息运行命令。")}</div>`}</div>`;
+      }
       case "message":
       case "sidebar":
         return `<div class="modal-desc">${p.kind === "message" ? tr("仅将这条消息的正文交给你选择的扩展。") : tr("选择要运行的侧边栏命令。")}</div>
@@ -233,7 +268,7 @@ export class WorkbenchView {
           <strong>${esc(m.name)} · v${esc(m.version)} · ${tr("本地未签名扩展")}</strong>
           <div>${esc(m.id)} · ${esc(m.description)}</div>
           ${old ? `<div class="update-error-box">${tr("将替换现有版本并清除旧扩展的配置与数据。")}</div>` : ""}
-          ${old && added.length ? `<strong>${tr("新增权限")}</strong>${permissionList({ ...m, permissions: added })}` : ""}
+          ${old && added.length ? `<strong>${tr("新增权限")}</strong>${permissionList({ ...m, permissions: added }, false)}` : ""}
           <strong>${tr("请求权限")}</strong>${permissionList(m)}
           <strong>${tr("新增操作")}</strong>
           ${m.contributes.commands.map(c => `<div>${tr(menus[c.menu])} · ${esc(c.title)} ${esc(c.keybinding ?? "")}</div>`).join("")}
@@ -259,6 +294,20 @@ export class WorkbenchView {
           <textarea id="wb-tool-input" class="modal-input" rows="6" maxlength="8192" placeholder="${tr("输入要处理的文本")}">${esc(p.value)}</textarea>
           <div>${action("run", t("运行工具"), p.command, "primary")}</div>`;
       case "approval": {
+        const pending = p.pending;
+        if (pending.kind === "view") {
+          return `<span class="plugin-card-ver">${esc(p.id)} · ${tr("扩展交互面板，请勿输入密码或密钥")}</span>
+            <strong>${esc(pending.title)}</strong>
+            <iframe class="wb-view" title="${esc(pending.title)}" sandbox="allow-same-origin"></iframe>`;
+        }
+        if (pending.kind === "command") {
+          return `<strong>${tr("扩展请求调用其他扩展")}</strong>
+            <div>${esc(p.id)} → ${esc(pending.command)}</div>
+            <div class="modal-desc">${tr("目标扩展将收到以下参数，命令返回值会交给调用方。")}</div>
+            <pre class="wb-output wb-transfer">${esc(JSON.stringify(pending.args, null, 2))}</pre>
+            <code>SHA-256 ${esc(pending.digest)}</code>
+            <div>${action("approveCommand", t("确认并调用一次"), "", "primary")}</div>`;
+        }
         const options = state.accounts.flatMap(a => {
           if (a.authState !== "authenticated") return [];
           const provider = state.providers.find(candidate => candidate.id === a.providerId && candidate.enabled);
@@ -271,7 +320,7 @@ export class WorkbenchView {
         return `<strong>${tr("扩展请求调用 Agent")}</strong>
           <div>${esc(p.id)}</div>
           <div class="modal-desc">${tr("你选择的服务将收到下方完整提示词，回复正文将交给该扩展。可能消耗账号额度。")}</div>
-          <pre class="wb-output" dir="auto">${esc(p.prompt)}</pre>
+          <pre class="wb-output" dir="auto">${esc(pending.prompt)}</pre>
           <select id="wb-account" class="modal-input" aria-label="${tr("选择账号")}">
             <option value="">${options.length ? tr("请选择发送账号") : tr("没有已登录的协议账号")}</option>
             ${options.join("")}</select>
@@ -288,7 +337,7 @@ export class WorkbenchView {
     return `<div class="${overlay}" role="dialog" aria-modal="true" aria-labelledby="wb-title">
       <div class="modal-card plugins-modal-card wb-modal"><div id="wb-title" class="modal-title">${tr("工作台扩展")}</div>
       <fieldset ${this.busy ? "disabled" : ""}>${this.body(state)}</fieldset>
-      ${this.busy ? `<div role="status">${this.page.kind === "approval" ? tr("等待回复中。关闭窗口不会撤回已经发送的请求。") : tr("正在处理…")}</div>` : ""}
+      ${this.busy ? `<div role="status">${this.page.kind === "approval" && this.page.pending.kind === "agent" ? tr("等待回复中。关闭窗口不会撤回已经发送的请求。") : tr("正在处理…")}</div>` : ""}
       ${this.error ? `<div class="update-error-box" role="alert">${esc(this.error)}</div>` : ""}
       ${this.notice ? `<div class="modal-hint" role="status">${esc(this.notice)}</div>` : ""}
       <div class="modal-footer">${!this.busy && this.page.kind !== "manage" ? action("back", t("返回扩展列表")) : ""}
@@ -310,6 +359,19 @@ export class WorkbenchView {
           el.type === "checkbox" ? el.checked : el.type === "number" ? el.valueAsNumber : el.value;
       };
     });
+    const frame = document.querySelector<HTMLIFrameElement>("iframe.wb-view");
+    if (frame && p.kind === "approval" && p.pending.kind === "view") {
+      mountView(frame, p.pending.controls, p.values, this.busy, action => {
+        const encoder = new TextEncoder();
+        const sizes = Object.values(p.values).map(value => encoder.encode(value).length);
+        if (sizes.some(size => size > 8192) || sizes.reduce((total, size) => total + size, 0) > 32768) {
+          this.error = t("每项最多 8 KiB，合计最多 32 KiB。请缩短输入后重试。");
+          this.repaint();
+          return;
+        }
+        void this.respond(p, { op: "submitView", action, values: p.values });
+      });
+    }
     const account = document.querySelector<HTMLSelectElement>("#wb-account");
     const approve = document.querySelector<HTMLButtonElement>('[data-wb-action="approve"]');
     if (p.kind === "approval" && account && approve) {
@@ -333,22 +395,17 @@ export class WorkbenchView {
           this.cancelApproval();
           return void this.refresh();
         }
-        if (op === "approve" && p.kind === "approval" && p.account) {
-          return void this.task(async () => {
-            const [provider, uuid] = JSON.parse(p.account);
-            try {
-              const result = await request<Output>({ op, id:p.id, token:p.token, provider, uuid });
-              this.page = { kind: "output", result };
-            } catch (error) {
-              this.cancelApproval();
-              this.page = { kind: "manage" };
-              throw error;
-            }
-          });
+        if (op === "approveCommand" && p.kind === "approval" && p.pending.kind === "command") {
+          return void this.respond(p, { op });
+        }
+        if (op === "approve" && p.kind === "approval" && p.pending.kind === "agent" && p.account) {
+          const [provider, uuid] = JSON.parse(p.account);
+          return void this.respond(p, { op, provider, uuid });
         }
         if (op === "settings" && item) this.page = { kind: "settings", item, values: { ...item.settings } };
         else if (op === "remove" && item) this.page = { kind: "remove", item };
         else return void this.task(async () => {
+          if (op === "desk") await this.preview(desk);
           if (op === "demo") await this.preview(sample);
           if (op === "install" && p.kind === "review") {
             await this.update({ op, raw: p.raw, digest: p.preview.digest });

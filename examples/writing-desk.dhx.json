@@ -1,0 +1,27 @@
+{
+  "manifest": {
+    "schema": "diehao.extension/1",
+    "id": "sample.writing-desk",
+    "name": "写作台",
+    "description": "整理段落，预览文本。可选用「消息统计」1.1 版统计字数，无需账号。",
+    "permissions": [
+      "window.webview",
+      "commands.call"
+    ],
+    "imports": [
+      "sample.message-lab.analyze"
+    ],
+    "contributes": {
+      "commands": [
+        {
+          "command": "sample.writing-desk.open",
+          "title": "打开写作台",
+          "menu": "sidebar",
+          "keybinding": "Alt+Shift+W"
+        }
+      ]
+    },
+    "version": "1.0.0"
+  },
+  "code": "\"use strict\";\nvar __create = Object.create;\nvar __defProp = Object.defineProperty;\nvar __getOwnPropDesc = Object.getOwnPropertyDescriptor;\nvar __getOwnPropNames = Object.getOwnPropertyNames;\nvar __getProtoOf = Object.getPrototypeOf;\nvar __hasOwnProp = Object.prototype.hasOwnProperty;\nvar __export = (target, all) => {\n  for (var name in all)\n    __defProp(target, name, { get: all[name], enumerable: true });\n};\nvar __copyProps = (to, from, except, desc) => {\n  if (from && typeof from === \"object\" || typeof from === \"function\") {\n    for (let key of __getOwnPropNames(from))\n      if (!__hasOwnProp.call(to, key) && key !== except)\n        __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });\n  }\n  return to;\n};\nvar __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__getProtoOf(mod)) : {}, __copyProps(\n  // If the importer is in node compatibility mode or this is not an ESM\n  // file that has been converted to a CommonJS file using a Babel-\n  // compatible transform (i.e. \"__esModule\" has not been set), then set\n  // \"default\" to the CommonJS \"module.exports\" for node compatibility.\n  isNodeMode || !mod || !mod.__esModule ? __defProp(target, \"default\", { value: mod, enumerable: true }) : target,\n  mod\n));\nvar __toCommonJS = (mod) => __copyProps(__defProp({}, \"__esModule\", { value: true }), mod);\n\n// src/extension.ts\nvar extension_exports = {};\n__export(extension_exports, {\n  activate: () => activate\n});\nmodule.exports = __toCommonJS(extension_exports);\nvar app = __toESM(require(\"diehao\"));\n\n// src/format.ts\nfunction cleanDraft(text, format) {\n  const lines = text.split(/\\r?\\n/).map((line) => line.trim());\n  return format === \"保留换行\" ? lines.join(\"\\n\") : lines.filter(Boolean).join(\" \");\n}\n\n// src/extension.ts\nfunction activate(ctx) {\n  app.commands.registerCommand(ctx.extensionId + \".open\", async () => {\n    let text = \"\";\n    let format = \"保留换行\";\n    let summary = \"\";\n    for (let pass = 0; pass < 12; pass++) {\n      const { action, values } = await app.window.showWebviewPanel({\n        title: \"写作台\",\n        controls: [\n          { type: \"input\", key: \"draft\", label: \"草稿\", multiline: true, value: text },\n          { type: \"select\", key: \"format\", label: \"整理方式\", value: format, options: [\"保留换行\", \"合并为一段\"] },\n          { type: \"button\", key: \"format-text\", label: \"整理空白\" },\n          { type: \"button\", key: \"stats\", label: \"统计字数\" },\n          { type: \"button\", key: \"finish\", label: \"完成\" },\n          { type: \"text\", text: summary },\n          { type: \"section\", label: \"使用说明\", controls: [\n            { type: \"text\", text: \"整理会清除每行首尾空白。统计字数需另装「消息统计」1.1 版，确认后才会把草稿交给它。关闭窗口会丢弃草稿。\" }\n          ] }\n        ]\n      });\n      text = values.draft;\n      format = values.format;\n      if (action === \"finish\") break;\n      if (action === \"format-text\") {\n        text = cleanDraft(text, format);\n        summary = \"已整理，可继续编辑。\";\n      } else {\n        try {\n          const result = await app.commands.executeCommand(\"sample.message-lab.analyze\", { input: text });\n          summary = typeof result === \"string\" ? result : \"没有统计结果\";\n        } catch {\n          summary = \"统计暂不可用。请检查「消息统计」1.1 版是否已安装并启用。\";\n        }\n      }\n    }\n    app.window.showPanel(\"完成稿\", text);\n  });\n}\n"
+}

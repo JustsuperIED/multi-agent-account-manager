@@ -4358,6 +4358,10 @@ fn try_forward_cue_callback_from_cli() -> bool {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+  #[cfg(all(desktop, not(test)))]
+  if workbench::run_child() {
+    return;
+  }
   let _ = crate::platform::default_rustls_crypto_provider().install_default();
   #[cfg(desktop)]
   if try_forward_cue_callback_from_cli() {

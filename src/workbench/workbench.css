@@ -30,3 +30,12 @@
 .wb-modal .wb-field { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
 .wb-modal .wb-field .modal-input { width: 55%; }
 .wb-modal textarea { min-height: 120px; resize: vertical; }
+.wb-modal .wb-view {
+  width: calc(100% - 2px);
+  min-height: 150px;
+  max-height: 50vh;
+  border: 1px solid var(--border-subtle, #94a3b840);
+  border-radius: 10px;
+  flex: none;
+}
+.wb-modal .wb-transfer { max-height: 36vh; unicode-bidi: plaintext; }

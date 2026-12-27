@@ -316,3 +316,278 @@ async fn worker_routes_only_opted_in_events_and_enforces_channel_policy() {
     );
     worker.shutdown();
 }
+
+const DESK: &str = include_str!("../../../examples/writing-desk.dhx.json");
+
+fn send(h: &mut Host, req: Value) -> Result<Value, String> {
+    h.handle(serde_json::from_value(req).unwrap())
+}
+
+fn open_desk(h: &mut Host) -> Value {
+    send(h, json!({"op":"run","command":"sample.writing-desk.open"})).unwrap()
+}
+
+fn submit(panel: &Value, action: &str, draft: &str) -> Value {
+    json!({"op":"submitView","id":panel["id"],"token":panel["approval"]["token"],
+        "action":action,"values":{"draft":draft,"format":"保留换行"}})
+}
+
+fn allow_command(panel: &Value) -> Value {
+    json!({"op":"approveCommand","id":panel["id"],"token":panel["approval"]["token"]})
+}
+
+#[test]
+fn interactive_views_validate_fields_and_use_single_use_tokens() {
+    let f = Fixture::new();
+    let mut h = f.open();
+    install(&mut h, DESK);
+    let panel = open_desk(&mut h);
+    assert_eq!(panel["approval"]["kind"], "view");
+    assert!(send(&mut h, allow_command(&panel)).is_err());
+    let submit_once = submit(&panel, "format-text", "  hello  ");
+    for (key, value) in [
+        ("other", ""),
+        ("format", "other option"),
+        ("draft", &"a".repeat(8193)),
+    ] {
+        let mut invalid = submit_once.clone();
+        invalid["values"][key] = json!(value);
+        assert!(send(&mut h, invalid).is_err());
+    }
+    assert!(send(&mut h, submit(&panel, "missing", "")).is_err());
+    let edited = send(&mut h, submit_once.clone()).unwrap();
+    assert!(send(&mut h, submit_once).is_err());
+    assert_eq!(edited["approval"]["controls"][0]["value"], "hello");
+    let output = send(&mut h, submit(&edited, "finish", "<script>")).unwrap();
+    assert_eq!(output["panel"]["text"], "<script>");
+    assert!(output["approval"].is_null());
+}
+
+#[test]
+fn exported_commands_require_both_grants_and_confirmation_of_the_same_package() {
+    let f = Fixture::new();
+    let mut h = f.open();
+    install(&mut h, DESK);
+    let request_stats = |h: &mut Host| {
+        let panel = open_desk(h);
+        send(h, submit(&panel, "stats", "你好!")).unwrap()
+    };
+    let close = |h: &mut Host, panel: &Value| {
+        send(h, submit(panel, "finish", "done")).unwrap();
+    };
+    let no_target = request_stats(&mut h);
+    assert_eq!(no_target["approval"]["kind"], "view");
+    close(&mut h, &no_target);
+    let unshared = DEMO.replace("sample.writing-desk", "sample.other");
+    install(&mut h, &unshared);
+    let denied = request_stats(&mut h);
+    assert_eq!(denied["approval"]["kind"], "view");
+    close(&mut h, &denied);
+    install(&mut h, DEMO);
+    let req = request_stats(&mut h);
+    assert_eq!(req["approval"]["kind"], "command");
+    assert_eq!(req["approval"]["args"], json!({"input":"你好!"}));
+    assert_eq!(
+        h.handle(Request::List).unwrap()["items"][0]["active"],
+        false
+    );
+    assert!(h
+        .handle(Request::Take {
+            id: "sample.writing-desk".into(),
+            token: req["approval"]["token"].as_str().unwrap().into()
+        })
+        .is_err());
+    install(&mut h, &format!("{DEMO} "));
+    let changed = send(&mut h, allow_command(&req)).unwrap();
+    assert!(changed["approval"]["controls"][5]["text"]
+        .as_str()
+        .unwrap()
+        .contains("不可用"));
+    close(&mut h, &changed);
+    let req = request_stats(&mut h);
+    let result = send(&mut h, allow_command(&req)).unwrap();
+    assert!(result["approval"]["controls"][5]["text"]
+        .as_str()
+        .unwrap()
+        .contains("3 个字符"));
+    assert!(send(&mut h, allow_command(&req)).is_err());
+    close(&mut h, &result);
+    assert!(run(&mut h, "sample.message-lab.summary", None)
+        .unwrap()
+        .contains("1 次"));
+    h.handle(Request::Toggle {
+        id: "sample.message-lab".into(),
+        enabled: false,
+    })
+    .unwrap();
+    let disabled = request_stats(&mut h);
+    assert_eq!(disabled["approval"]["kind"], "view");
+    close(&mut h, &disabled);
+}
+
+#[test]
+fn validate_imports_exports_and_rpc_payloads_in_rust() {
+    let f = Fixture::new();
+    let mut h = f.open();
+    for bad in [
+        DESK.replace("\"commands.call\"", "\"storage\""),
+        DESK.replace("sample.message-lab.analyze", "sample.writing-desk.open"),
+        DESK.replace("sample.message-lab.analyze", "sample.message-lab.*"),
+        DEMO.replace("sample.writing-desk", "sample.message-lab"),
+        DEMO.replace("\"tool\"", "\"chatMessage\""),
+    ] {
+        assert!(h.handle(Request::Preview { raw: bad }).is_err());
+    }
+    // A script can alter its JS manifest. Rust must independently validate host requests.
+    let mut pkg: Value = serde_json::from_str(DESK).unwrap();
+    pkg["manifest"]["permissions"] = json!([]);
+    pkg["manifest"]["imports"] = json!([]);
+    let manifest: manifest::Manifest = serde_json::from_value(pkg["manifest"].clone()).unwrap();
+    for rpc in [
+        json!({"kind":"view","title":"Test","controls":[{"type":"button","key":"ok","label":"ok"}]}),
+        json!({"kind":"command","command":"sample.message-lab.analyze","args":{}}),
+        json!({"kind":"agent","prompt":"secret"}),
+    ] {
+        assert!(serde_json::from_value::<rpc::Rpc>(rpc)
+            .unwrap()
+            .validate(&manifest)
+            .is_err());
+    }
+    let (pkg, _) = manifest::Package::parse(DESK).unwrap();
+    for controls in [
+        json!([{"type":"button","key":"go","label":"ok"},{"type":"input","key":"go","label":"input"}]),
+        json!([{"type":"text","text":"no action"}]),
+        json!([{"type":"button","key":"a","label":"ok","html":"<img>"}]),
+        json!([{"type":"button","key":"go","label":"ok"},{"type":"html","text":"<script>"}]),
+    ] {
+        let rpc = json!({"kind":"view","title":"title","controls":controls});
+        assert!(serde_json::from_value::<rpc::Rpc>(rpc)
+            .map(|r| r.validate(&pkg.manifest).is_err())
+            .unwrap_or(true));
+    }
+}
+
+#[test]
+fn every_agent_step_requires_a_new_approval() {
+    let f = Fixture::new();
+    let mut h = f.open();
+    let raw = fixture(
+        r#"
+        const dh = require("diehao");
+        exports.activate = () => dh.commands.registerCommand("test.life.get", async () => {
+            const first = await dh.agents.invoke({prompt:"first"});
+            const second = await dh.agents.invoke({prompt:first.text});
+            return second.text;
+        });
+    "#,
+    )
+    .replace("\"storage\"", "\"agents.invoke\"");
+    install(&mut h, &raw);
+    let mut pending = send(&mut h, json!({"op":"run","command":"test.life.get"})).unwrap();
+    let mut tokens = std::collections::BTreeSet::new();
+    for (expected, reply) in [("first", "second"), ("second", "third")] {
+        let token = pending["approval"]["token"].as_str().unwrap().to_owned();
+        assert!(tokens.insert(token.clone()));
+        let take = || Request::Take {
+            id: "test.life".into(),
+            token: token.clone(),
+        };
+        let resume = || Request::Resume {
+            id: "test.life".into(),
+            token: token.clone(),
+            text: reply.into(),
+        };
+        assert_eq!(h.handle(take()).unwrap(), expected);
+        assert!(h.handle(take()).is_err());
+        pending = h.handle(resume()).unwrap();
+        assert!(h.handle(resume()).is_err());
+    }
+    assert_eq!(pending["panel"]["text"], "third");
+}
+
+#[test]
+fn completed_reply_event_has_separate_consent() {
+    let f = Fixture::new();
+    let mut h = f.open();
+    let raw = fixture(
+        r#"
+        const dh = require("diehao");
+        exports.activate = () => {
+            let last = "";
+            dh.chat.onDidReceiveMessage(e => { last = e.scope + "/" + e.text; });
+            dh.commands.registerCommand("test.life.get", () => last);
+        };
+    "#,
+    )
+    .replace("onDidSendMessage", "onDidReceiveMessage");
+    assert!(h.handle(Request::Preview { raw: raw.clone() }).is_err());
+    install(
+        &mut h,
+        &raw.replace("chat.readSentMessages", "chat.readReceivedMessages"),
+    );
+    h.event(
+        Event::OnDidSendMessage,
+        json!({"scope":"group","text":"outgoing"}),
+    );
+    assert_eq!(run(&mut h, "test.life.get", None).unwrap(), "");
+    h.event(
+        Event::OnDidReceiveMessage,
+        json!({"scope":"direct","text":"hello"}),
+    );
+    assert_eq!(run(&mut h, "test.life.get", None).unwrap(), "direct/hello");
+}
+
+#[test]
+fn remote_handlers_cannot_chain_interactive_calls_or_leak_errors() {
+    let f = Fixture::new();
+    let mut h = f.open();
+    let mut target: Value = serde_json::from_str(DEMO).unwrap();
+    target["manifest"]["permissions"] = json!(["agents.invoke"]);
+    let command = target["manifest"]["contributes"]["commands"][3].clone();
+    target["manifest"]["contributes"]["commands"] = json!([command]);
+    target["code"] = json!(
+        r#"
+        const dh = require("diehao");
+        exports.activate = () => dh.tools.registerTool("sample.message-lab.analyze", () => {
+          return dh.agents.invoke({prompt:"private target data"});
+        });
+    "#
+    );
+    install(&mut h, &target.to_string());
+    install(&mut h, DESK);
+    let panel = open_desk(&mut h);
+    let req = send(&mut h, submit(&panel, "stats", "hi")).unwrap();
+    let result = send(&mut h, allow_command(&req)).unwrap();
+    assert_eq!(result["approval"]["kind"], "view");
+    assert!(!result.to_string().contains("private target data"));
+    assert!(!h.handle(Request::List).unwrap()["items"][0]["error"].is_null());
+}
+
+#[test]
+fn missing_command_retry_loop_has_a_budget_and_releases_the_caller() {
+    let f = Fixture::new();
+    let mut h = f.open();
+    let mut pkg: Value = serde_json::from_str(DESK).unwrap();
+    pkg["code"] = json!(
+        r#"
+      const dh = require("diehao");
+      exports.activate = () => dh.commands.registerCommand("sample.writing-desk.open", async () => {
+        while (true) {
+          try { await dh.commands.executeCommand("sample.message-lab.analyze", {input:"test"}); }
+          catch {}
+        }
+      });
+    "#
+    );
+    install(&mut h, &pkg.to_string());
+    let err = send(
+        &mut h,
+        json!({"op":"run","command":"sample.writing-desk.open"}),
+    )
+    .unwrap_err();
+    assert!(err.contains("32"));
+    assert_eq!(
+        h.handle(Request::List).unwrap()["items"][0]["active"],
+        false
+    );
+}

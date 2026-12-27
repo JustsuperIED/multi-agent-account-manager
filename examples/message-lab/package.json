@@ -1,7 +1,7 @@
 {
   "name": "message-lab",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "main": "src/extension.ts",
   "diehao": {
     "schema": "diehao.extension/1",
@@ -14,7 +14,7 @@
         { "command": "sample.message-lab.count", "title": "统计这条消息", "menu": "chatMessage" },
         { "command": "sample.message-lab.summary", "title": "查看统计次数", "menu": "sidebar", "keybinding": "Alt+Shift+M" },
         { "command": "sample.message-lab.reset", "title": "清零统计次数", "menu": "commandPalette" },
-        { "command": "sample.message-lab.analyze", "title": "统计输入的文本", "menu": "tool" }
+        { "command": "sample.message-lab.analyze", "title": "统计输入的文本", "menu": "tool", "exportTo": ["sample.writing-desk"] }
       ],
       "configuration": [
         { "key": "spaces", "title": "将空白字符计入总数", "default": false }

@@ -9,7 +9,9 @@ export function activate(context: app.ExtensionContext) {
     const chars = Array.from(source).length;
     const lines = input.split(/\r?\n/).length;
     context.storage.update("total", count() + 1);
-    app.window.showPanel("文本统计", `${chars} 个字符  ·  ${lines} 行\n累计分析 ${count()} 次`);
+    const summary = `${chars} 个字符  ·  ${lines} 行`;
+    app.window.showPanel("文本统计", summary + `\n累计分析 ${count()} 次`);
+    return summary;
   });
 
   app.commands.registerCommand<app.SelectedMessage>(id + ".count", async ({ text }) => {

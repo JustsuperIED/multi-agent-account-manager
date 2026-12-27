@@ -124,7 +124,7 @@
 
 ## 工作台扩展
 
-打开「插件中心 → 工作台扩展」，试用消息统计或导入本地扩展。桌面端按 Ctrl + K 或 ⌘ + K 搜索命令。查看[开发指南](docs/workbench-extensions.md)、[消息统计](examples/message-lab)和[消息翻译](examples/chat-translator)。
+打开「插件中心 → 工作台扩展」，试用「写作台」和「消息统计」，或导入本地扩展。桌面端按 Ctrl + K 或 ⌘ + K 搜索命令。查看[开发指南](docs/workbench-extensions.md)、[写作台](examples/writing-desk)、[消息统计](examples/message-lab)和[消息翻译](examples/chat-translator)。
 
 ## 本地开发
 

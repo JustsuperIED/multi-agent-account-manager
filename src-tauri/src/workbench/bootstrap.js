@@ -41,27 +41,43 @@ globalThis.__dispatchExtension = (function createHost(load) {
     if (!manifest.permissions.includes(permission)) throw Error("缺少权限 " + permission);
   }
 
-  // A command can suspend for one user-confirmed Agent turn. Other extensions
-  // keep running on the worker while the host waits for consent and the network.
+  // Suspend only the current interactive command. Rust keeps the continuation
+  // token outside this context and verifies each request independently.
   let wake, resume, running;
-  function invoke({ prompt }) {
-    check("agents.invoke");
-    if (!wake || resume || typeof prompt !== "string") throw Error("每条交互命令只可请求一次 Agent");
-    const answer = new Promise(resolve => { resume = resolve; });
-    wake({ prompt });
+  function request(rpc) {
+    if (!wake || resume) throw Error("只能在交互命令中依次等待宿主请求");
+    const answer = new Promise((resolve, reject) => { resume = { resolve, reject }; });
+    wake({ rpc });
     wake = undefined;
     return answer;
   }
+  function invoke({ prompt }) {
+    check("agents.invoke");
+    return request({ kind: "agent", prompt });
+  }
+  function executeCommand(command, args) {
+    if (commands.has(command)) return execute(command, args);
+    check("commands.call");
+    if (!manifest.imports.includes(command)) throw Error("未声明跨扩展命令 " + command);
+    return request({ kind: "command", command, args });
+  }
 
   const api = {
-    commands: { registerCommand: (id, cb) => register(id, cb, false), executeCommand: execute },
+    commands: { registerCommand: (id, cb) => register(id, cb, false), executeCommand },
     tools: { registerTool: (id, cb) => register(id, cb, true), executeTool: execute },
     agents: { invoke, listProviders() { check("agents.listProviders"); return providers; } },
-    chat: { onDidSendMessage: cb => listen("onDidSendMessage", cb) },
+    chat: {
+      onDidSendMessage: cb => listen("onDidSendMessage", cb),
+      onDidReceiveMessage: cb => listen("onDidReceiveMessage", cb)
+    },
     accounts: { onDidChangeActiveAccount: cb => listen("onDidChangeActiveAccount", cb) },
     configuration: { get: key => settings[key] },
     window: {
       showInformationMessage(text) { output = { text: String(text) }; },
+      showWebviewPanel({ title, controls }) {
+        check("window.webview");
+        return request({ kind: "view", title, controls });
+      },
       showPanel(title, text) { output = { title: String(title), text: String(text) }; }
     }
   };
@@ -100,22 +116,24 @@ globalThis.__dispatchExtension = (function createHost(load) {
       }
     } else if (input.op === "event") {
       for (const cb of [...(listeners.get(input.event) || [])]) await cb(input.payload);
+    } else if (input.op === "export") {
+      const reply = await execute(input.command, input.args);
+      return { storage: Object.fromEntries(data), reply: reply ?? null };
     } else if (input.op === "run" || input.op === "resume") {
-      let result;
+      const pause = new Promise(resolve => { wake = resolve; });
       if (input.op === "run") {
-        const pause = new Promise(resolve => { wake = resolve; });
         running = execute(input.command, input.args);
-        const next = await Promise.race([pause, running.then(value => ({ value }))]);
-        wake = undefined;
-        if (next.prompt !== undefined)
-          return { storage: Object.fromEntries(data), prompt: next.prompt };
-        result = next.value;
       } else {
-        resume({ text: input.text });
+        const previous = resume;
         resume = undefined;
-        result = await running;
+        if (input.error) previous.reject(Error(input.error));
+        else previous.resolve(input.value);
       }
+      const next = await Promise.race([pause, running.then(value => ({ value }))]);
+      wake = undefined;
+      if (next.rpc) return { storage: Object.fromEntries(data), rpc: next.rpc };
       running = undefined;
+      const result = next.value;
       if (!output && result != null)
         api.window.showInformationMessage(typeof result === "string" ? result : JSON.stringify(result));
     }

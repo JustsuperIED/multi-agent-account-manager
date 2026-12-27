@@ -3374,6 +3374,7 @@ impl SessionManager {
     pending_approval: Option<Option<DirectApprovalRequest>>,
     persist: bool,
   ) -> bool {
+    let mut extension_reply = None;
     let (snap_opt, notify_info) = {
       let mut locked = self.inner.lock().await;
       let Some(group_index) = locked.store.group_chats.iter().position(|group| group.id == group_id) else {
@@ -3460,6 +3461,9 @@ impl SessionManager {
         && m.role == "assistant"
         && has_content
       {
+        if !m.content.trim().is_empty() && m.content.len() <= 256 * 1024 {
+          extension_reply = Some(m.content.clone());
+        }
         let preview = Self::format_notification_preview(
           &m.content, !m.media.is_empty(), self.ui_english.load(Ordering::Relaxed),
         );
@@ -3505,6 +3509,11 @@ impl SessionManager {
       (Some(Self::snapshot_from_locked(&locked)), notify_info)
     };
 
+    if let Some(text) = extension_reply {
+      if let Some(workbench) = app.try_state::<crate::workbench::Workbench>() {
+        workbench.received("group", &text);
+      }
+    }
     if let Some(snap) = snap_opt {
       self.emit_snapshot(app, &snap);
       if let Some((title, body)) = notify_info {
