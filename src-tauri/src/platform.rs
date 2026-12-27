@@ -7294,7 +7294,7 @@ async fn probe_proxy_exit_ip_inner(
   {
     let c = client.clone();
     set.spawn(async move {
-      let resp = c.get("https://api.ipify.org?format=json").send().await.ok()?;
+      let resp = c.get("http://127.0.0.1:1/selfbuild-ip-lookup-disabled").send().await.ok()?;
       if !resp.status().is_success() {
         return None;
       }

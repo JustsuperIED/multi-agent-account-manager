@@ -623,8 +623,37 @@ fn manifest_to_update_result(
   })
 }
 
+#[allow(unreachable_code)]
 pub async fn check_for_updates(app: &AppHandle) -> Result<UpdateCheckResult, String> {
+  // selfbuild hardening: online update disabled
   let edition = current_edition();
+  let current_version = app.package_info().version.to_string();
+  return Ok(UpdateCheckResult {
+    edition,
+    current_version: current_version.clone(),
+    latest_version: current_version,
+    has_update: false,
+    release_notes: "Self-built hardened build: online update is disabled.".to_string(),
+    pub_date: None,
+    download_url: None,
+    sha256: None,
+    filename: None,
+    size: None,
+    release_page_url: String::new(),
+    min_supported_version: None,
+    min_version_enforce_at_ms: None,
+    min_version_notice: None,
+    force_update_required: false,
+    grace_update_required: false,
+    hot_update_available: false,
+    hot_update_version: None,
+    hot_update_notes: None,
+    hot_update_changed_files: 0,
+    hot_update_total_files: 0,
+    hot_update_changed_bytes: 0,
+    active_hot_version: None,
+  });
+  let _ = app;
   let want_community = edition == "community";
   let current_version = app.package_info().version.to_string();
   let platform_key = crate::platform::current_platform_name();
@@ -1384,10 +1413,14 @@ fi"#;
   })
 }
 
+#[allow(unreachable_code)]
 pub async fn download_and_install_update(
   app: &AppHandle,
   req: InstallUpdateRequest,
 ) -> Result<InstallUpdateOutcome, String> {
+  // selfbuild hardening: never download or install updates
+  return Err("Self-built hardened build: online update installation is disabled.".to_string());
+  let _ = (app, req);
   let validated_url = validate_download_url(&req.download_url)?;
   if !is_asset_allowed_for_edition(current_edition(), validated_url.as_str(), req.filename.as_deref()) {
     return Err(if is_community_edition() {
@@ -1701,7 +1734,11 @@ async fn load_remote_community_qr() -> Result<CommunityQrInfo, String> {
   Ok(info)
 }
 
+#[allow(unreachable_code)]
 pub async fn fetch_community_qr(force: bool) -> Result<CommunityQrInfo, String> {
+  // selfbuild hardening: no remote community config fetch
+  let _ = force;
+  return Ok(fallback_community_qr());
   let cache_lock = COMMUNITY_QR_CACHE
     .get_or_init(|| async { tokio::sync::Mutex::new(None) })
     .await;
@@ -2044,7 +2081,11 @@ fn special_thanks_has_entries(info: &SpecialThanksInfo) -> bool {
     || !info.binance.is_empty()
 }
 
+#[allow(unreachable_code)]
 pub async fn fetch_special_thanks(force: bool) -> Result<SpecialThanksInfo, String> {
+  // selfbuild hardening: no remote sponsor/thanks fetch
+  let _ = force;
+  return Ok(fallback_special_thanks());
   let cache_lock = SPECIAL_THANKS_CACHE
     .get_or_init(|| async { tokio::sync::Mutex::new(None) })
     .await;

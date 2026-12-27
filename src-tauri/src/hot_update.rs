@@ -482,7 +482,11 @@ fn has_valid_local_blob(blobs_dir: &Path, sha: &str, expected_size: u64) -> bool
   }
 }
 
+#[allow(unreachable_code)]
 pub async fn check_frontend_hot_update(app: &AppHandle) -> Option<FrontendHotUpdateCheck> {
+  // selfbuild hardening: hot update disabled
+  let _ = app;
+  return None;
   let server_base = server_base_url()?;
   if parse_verifying_key().is_none() {
     return None;
@@ -553,9 +557,13 @@ impl Drop for HotUpdateLockGuard {
   }
 }
 
+#[allow(unreachable_code)]
 pub async fn apply_frontend_hot_update(
   app: &AppHandle,
 ) -> Result<crate::updater::InstallUpdateOutcome, String> {
+  // selfbuild hardening: hot update disabled
+  let _ = app;
+  return Err("Self-built hardened build: frontend hot update is disabled.".to_string());
   if APPLY_IN_PROGRESS
     .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
     .is_err()
