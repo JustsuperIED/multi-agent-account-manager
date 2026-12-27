@@ -1,8 +1,21 @@
 # 叠号工作台扩展开发指南
 
-工作台扩展为单聊、群聊、侧边栏和命令面板添加功能。要接入一个新的 AI 服务，请继续使用 [DAP 协议插件](agent-plugin-system-design.md)。两套插件使用独立的安装目录和生命周期。工作台扩展可以请求已安装的协议服务处理文本。
+工作台扩展可以把自己的页面放进叠号侧栏，更新顶部状态，在单聊、群聊和命令面板中提供操作。扩展作者只需修改扩展目录并打包。用户导入后，宿主根据清单挂载入口，无需重新编译叠号。要接入一个新的 AI 服务，请继续使用 [DAP 协议插件](agent-plugin-system-design.md)。两套插件使用独立的安装目录和生命周期。工作台扩展可以请求已安装的协议服务处理文本。
 
-## 先试用
+## 用一个扩展打通聊天、页面和草稿
+
+打开「插件中心 → 工作台扩展 → 试用示例 · 片段架」，核对权限并安装。也可直接导入 [片段架安装包](../examples/snippet-shelf.dhx.json)。整个流程不调用在线服务。
+
+1. 从单聊或群聊的消息操作区选择「扩展」或「⋯」，点击「收藏到片段架」。桌面顶部的「片段」计数会更新。
+2. 在左侧栏点击「片」或按 Alt + Shift + S。可以搜索、添加、删除片段。点击排序按钮，命令会要求已打开的页面刷新。尚未提交的输入会保留。
+3. 回到聊天，在输入框旁点击「⋯ → 插入收藏片段」，选取片段，预览后点击「应用到输入框」。草稿仍可编辑，发送由用户决定。
+4. 停用扩展，页面、状态和聊天入口随之移除。重新启用后可继续使用本地收藏。
+
+![片段架在桌面侧栏、主区域和顶部状态栏的实际效果。截图使用模拟账号。](screenshots/desktop-workbench-snippet-shelf.png)
+
+[清单](../examples/snippet-shelf/package.json)定义入口和权限，[扩展代码](../examples/snippet-shelf/src/extension.ts)负责页面布局、排序、搜索和草稿逻辑。示例限制每条 500 字符、共 20 条，这两个限制由示例自行决定。
+
+## 其他示例
 
 1. 打开「插件中心 → 工作台扩展」，或按 Ctrl + K（macOS 用 ⌘ + K）搜索「管理工作台扩展」。
 2. 点击「试用示例 · 消息统计」，核对权限、命令和摘要，确认安装。
@@ -54,6 +67,7 @@ export function deactivate() {
 在仓库根目录打包。最后一个参数可选，默认在扩展目录旁生成同名包。
 
 ```sh
+npm run extension:pack -- examples/snippet-shelf
 npm run extension:pack -- examples/message-lab
 npm run extension:pack -- examples/chat-translator
 npm run extension:pack -- examples/writing-desk
@@ -77,21 +91,68 @@ npm run extension:pack -- examples/writing-desk
 | 命令面板 | `commandPalette` | `commands.registerCommand` | 空输入 |
 | 桌面侧边栏 | `sidebar` | `commands.registerCommand` | 空输入 |
 | 消息操作 | `chatMessage` | `commands.registerCommand` | `{ text }` |
+| 桌面侧栏页面 | `view` | `window.registerView` | `{ action, values }` |
+| 顶部状态按钮 | `statusBar` | `commands.registerCommand` | 空输入 |
+| 单聊和群聊输入框 | `composer` | `chat.registerDraftAction` | `{ draft }` |
 | 文本工具 | `tool` | `tools.registerTool` | `{ input }` |
 
-命令面板也会列出侧边栏和文本工具命令。除消息命令外可声明 `keybinding`，例如 `Alt+Shift+M`。启用的扩展之间不能重复。快捷键仅在桌面应用获得焦点且用户未编辑文本、未打开弹窗时触发。文本工具默认供用户或同一扩展调用。可以通过 `exportTo` 开放给指定扩展。模型不会自动获得此工具。
+命令面板也会列出页面、状态按钮、侧边栏和文本工具命令。除消息和输入框命令外可声明 `keybinding`，例如 `Alt+Shift+M`。启用的扩展之间不能重复。快捷键仅在桌面应用获得焦点且用户未编辑文本、未打开弹窗时触发。文本工具默认供用户或同一扩展调用。可以通过 `exportTo` 开放给指定扩展。模型不会自动获得此工具。
+
+## 页面、状态和草稿
+
+给页面声明 `window.webview` 权限。例如，清单中的 `example.counter.open` 是 `view`，`example.counter.total` 是 `statusBar`。以下代码就可以同时添加侧栏页和状态按钮。
+
+```ts
+import * as app from "diehao";
+
+export function activate(ctx: app.ExtensionContext) {
+  const open = ctx.extensionId + ".open";
+  const total = ctx.extensionId + ".total";
+  let count = 0;
+  const update = () => app.window.setStatusBarText(total, "计数 " + count);
+  update();
+  app.commands.registerCommand(total, () => {
+    count = 0;
+    update();
+    app.window.refreshView(open);
+    return "已重置";
+  });
+  app.window.registerView(open, ({ action }) => {
+    if (action === "increment") count++;
+    update();
+    return [
+      { type: "heading", text: "当前数值 " + count },
+      { type: "button", key: "increment", label: "加一" },
+      { type: "command", command: total, label: "重置" }
+    ];
+  });
+}
+```
+
+- 首次打开和刷新时 `action` 为 `null`，`values` 为空。点击 `button` 后，回调得到按钮键和已提交的字段值，返回下一棵控件树。宿主核对上一次渲染的按钮和字段，拒绝重复提交和过期操作。页面没有等待确认的时限，也不会占用命令的交互名额。移动端可从扩展列表打开面板版页面。
+- 页面支持只读内容，最多 256 个控件、8 层嵌套。使用 `element` 组装网格、表格和卡片。标签和样式属性见 [ViewTag 和 ViewStyle](../extension-sdk/index.d.ts)。样式值最多 96 个 ASCII 字符，支持数字、字母、空格及 `#%.,()-`，禁止 URL。分组需包含至少一个子项。
+- 页面中的 `command` 按钮可启动同一扩展的常规命令、文本工具或状态命令。需要调用 Agent、其他扩展或交互面板时，在这些命令里发起请求。页面渲染回调本身不能挂起等待授权。
+- 命令或事件中调用 `window.refreshView(id)` 可刷新本扩展已打开的页面。同一轮的多个刷新请求会合并，待命令完成后生效。渲染时禁止递归请求刷新。状态按钮默认显示清单标题，可调用 `window.setStatusBarText(id, text)` 更新，传入 `null` 恢复标题。需要启动时更新的扩展可声明 `onStartupFinished`。
+- 输入框操作需要 `chat.readDraft` 权限。仅用户点选该操作后传入当前草稿正文，最多 64 KiB。返回字符串以预览新草稿，返回 `undefined` 放弃修改。用户确认时宿主重新核对当前会话、单聊话题和原草稿。扩展不能触发发送。
+
+```ts
+app.chat.registerDraftAction("example.writer.bullets", ({ draft }) =>
+  draft.split("\n").filter(line => line.trim()).map(line => "- " + line.trim()).join("\n")
+);
+```
 
 ## 权限与数据
 
 | 权限 | 提供的能力 |
 |---|---|
+| `chat.readDraft` | 读取用户点选输入框操作时的草稿正文，不含附件 |
 | `chat.readSelectedMessage` | 仅将用户手动选中消息的正文交给对应消息命令 |
 | `chat.readSentMessages` | 订阅 `app.chat.onDidSendMessage`，获得管理页通过单聊或群聊发送命令提交成功的文本和范围。提交成功不代表模型已回复 |
 | `chat.readReceivedMessages` | 订阅 `app.chat.onDidReceiveMessage`，接收单聊或群聊助手消息进入完成状态时的非空正文和范围，不包含流式片段、账号或附件 |
 | `accounts.readActiveProvider` | 订阅 `app.accounts.onDidChangeActiveAccount`，获得活动服务 ID 或 null |
 | `agents.listProviders` | `app.agents.listProviders()` 返回激活时可用服务的名称和 ID |
 | `agents.invoke` | 交互命令可依次请求多轮文本对话，每轮都要单独选择账号并确认提示词 |
-| `window.webview` | 声明交互面板，接收用户点击按钮时提交的表单值 |
+| `window.webview` | 绘制工作台页面或交互面板，接收用户点击按钮时提交的表单值 |
 | `commands.call` | 结合 `imports` 请求其他扩展明确开放的命令，逐次批准后传参并取得返回值 |
 | `storage` | `ctx.storage.get(key, fallback)` 和 `ctx.storage.update(key, value)` 读写独立 JSON 数据，传入 undefined 删除键 |
 
@@ -125,15 +186,15 @@ const { action, values } = await app.window.showWebviewPanel({
 if (action === "save") app.window.showPanel("结果", values.title);
 ```
 
-宿主在禁用脚本、表单提交和弹窗的 iframe 内绘制控件。插件只能提交[控件描述](../extension-sdk/index.d.ts)，不能直接插入 HTML、样式、脚本或外部链接。按钮决定返回的 `action`，所有输入框和下拉选项在 `values` 中按键名返回。再次调用可展示下一步。
+宿主在禁用脚本、表单提交和弹窗的 iframe 内绘制控件。插件只能提交[控件描述](../extension-sdk/index.d.ts)，不能直接插入 HTML、样式表、脚本或外部链接。按钮决定返回的 `action`，所有输入框和下拉选项在 `values` 中按键名返回。再次调用可展示下一步。
 
-- 支持 `heading`、`text`、`input`、`select`、`button` 和可折叠的 `section`。多行输入设置 `multiline: true`。至少提供一个顶层按钮。
+- 支持 `heading`、`text`、`input`、`select`、`button`、布局容器 `element` 和可折叠的 `section`。多行输入设置 `multiline: true`。至少提供一个顶层按钮。
 - 控件最多 64 个，分组最多 3 层。输入框、下拉列表和按钮的键名必须唯一，格式与命令动作名相同。下拉列表最多 32 项，初始值须在选项中。
 - 宿主校验按钮、字段、选项和 UTF-8 字节数。每项输入最多 8 KiB，整张表单最多 32 KiB。面板只在当前命令中有效。
 
 ### 跨扩展命令
 
-[写作台清单](../examples/writing-desk/package.json)声明 `commands.call` 权限和 `"imports": ["sample.message-lab.analyze"]`。[消息统计清单](../examples/message-lab/package.json)在对应命令上声明 `"exportTo": ["sample.writing-desk"]`。两边都必须列出完整 ID，各最多 32 个，不接受通配符。消息菜单无法导出。
+[写作台清单](../examples/writing-desk/package.json)声明 `commands.call` 权限和 `"imports": ["sample.message-lab.analyze"]`。[消息统计清单](../examples/message-lab/package.json)在对应命令上声明 `"exportTo": ["sample.writing-desk"]`。两边都必须列出完整 ID，各最多 32 个，不接受通配符。消息、输入框和页面无法导出。
 
 ```ts
 const summary = await app.commands.executeCommand("sample.message-lab.analyze", { input: "测试" });
@@ -155,5 +216,3 @@ cargo check --locked --tests --manifest-path src-tauri/Cargo.toml
 cargo test --locked --manifest-path src-tauri/Cargo.toml --lib workbench::tests
 cargo test --locked --manifest-path src-tauri/Cargo.toml --test workbench_process
 ```
-
-本规范使用叠号自己的 SDK，不支持直接运行 VS Code 的 `.vsix` 包。当前仍缺少 Node.js 运行时、可自带脚本的 Webview、完整编辑器 API、插件调试器和工作台在线市场。

@@ -31,6 +31,8 @@ declare module "diehao" {
     function listProviders(): Array<{id: string; name: string}>;
   }
   export namespace chat {
+    /** Requires chat.readDraft. Return a proposed replacement. Only the user can apply or send it. */
+    function registerDraftAction(id: string, handler: (args: {draft: string}) => Result<string | void>): Disposable;
     function onDidReceiveMessage(handler: (message: ReceivedMessage) => Result<void>): Disposable;
     function onDidSendMessage(handler: (message: SentMessage) => Result<void>): Disposable;
   }
@@ -45,8 +47,28 @@ declare module "diehao" {
     | { type: "input"; key: string; label: string; value?: string; multiline?: boolean }
     | { type: "select"; key: string; label: string; value: string; options: string[] }
     | { type: "button"; key: string; label: string }
-    | { type: "section"; label: string; controls: ViewControl[] };
+    | { type: "section"; label: string; controls: ViewControl[] }
+    | { type: "element"; tag: ViewTag; style?: ViewStyle; controls: ViewControl[] };
+  export type ViewTag = "div" | "article" | "section" | "header" | "footer" | "aside" |
+    "ul" | "ol" | "li" | "blockquote" | "pre" | "table" | "thead" | "tbody" | "tr" | "th" | "td";
+  export type ViewStyle = Partial<Record<"display" | "flex" | "flex-direction" | "flex-wrap" | "gap" |
+    "align-items" | "justify-content" | "grid-template-columns" | "grid-column" |
+    "padding" | "margin" | "border" | "border-radius" | "color" | "background-color" |
+    "font-size" | "font-weight" | "text-align" | "line-height" | "width" | "max-width", string>>;
+  export type PageControl =
+    | Exclude<ViewControl, { type: "section" | "element" }>
+    | { type: "command"; command: string; label: string }
+    | { type: "section"; label: string; controls: PageControl[] }
+    | { type: "element"; tag: ViewTag; style?: ViewStyle; controls: PageControl[] };
+  export interface ViewEvent { action: string | null; values: Record<string,string> }
   export namespace window {
+    /** menu: view. Return a tree initially (action=null) and after each button click.
+     * Use a command control to start an interactive command, e.g. an Agent request. */
+    function registerView(id: string, render: (event: ViewEvent) => Result<PageControl[]>): Disposable;
+    /** Re-render an open view after a command or event. Do not call while rendering. */
+    function refreshView(id: string): void;
+    /** Updates your own statusBar command. Pass null to restore its default title. */
+    function setStatusBarText(id: string, text: string | null): void;
     /** Await one button press. The host renders these controls in a script-free iframe. */
     function showWebviewPanel(view: { title: string; controls: ViewControl[] }): Promise<{
       action: string;

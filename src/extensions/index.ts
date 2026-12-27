@@ -1,3 +1,4 @@
+import { findWorkbenchPage } from "../workbench/pages";
 import type { ManagerSnapshot } from "../types";
 
 export interface DesktopExtensionHost {
@@ -139,7 +140,7 @@ export function findDesktopExtensionTab(id: string): DesktopExtensionTab | undef
     const found = ext.desktopTabs?.find((tab) => tab.id === id);
     if (found) return found;
   }
-  return undefined;
+  return findWorkbenchPage(id);
 }
 
 export function hasActiveExtensionModal(): boolean {

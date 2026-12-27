@@ -4,9 +4,11 @@ import type { AccountKey, ManagerSnapshot } from "../types";
 import sample from "../../examples/message-lab.dhx.json?raw";
 import desk from "../../examples/writing-desk.dhx.json?raw";
 import { mountView, type Control } from "./webview";
+import shelf from "../../examples/snippet-shelf.dhx.json?raw";
+import { clearPage, registerPages, renderPage } from "./pages";
 import "./workbench.css";
 
-type Menu = "commandPalette" | "chatMessage" | "sidebar" | "tool";
+type Menu = "commandPalette" | "chatMessage" | "sidebar" | "tool" | "view" | "statusBar" | "composer";
 type SettingValue = string | number | boolean;
 interface Command { command: string; title: string; menu: Menu; keybinding: string | null; exportTo: string[] }
 interface Manifest {
@@ -24,11 +26,14 @@ type Approval = { token: string } & (
   | { kind: "command"; command: string; args: unknown; digest: string }
   | { kind: "view"; title: string; controls: Control[] }
 );
-interface Output { id: string; approval?: Approval | null; panel: { title?: string; text: string } | null }
-interface Snapshot { items: Installed[] }
+interface Output { id: string; approval?: Approval | null; panel: { title?: string; text: string; draft?: boolean } | null }
+interface Snapshot { items: Installed[]; status: Record<string,string> }
+export interface DraftTarget { text: string; apply(text: string): boolean }
 type Page =
   | { kind: "manage" }
   | { kind: "sidebar" }
+  | { kind: "view"; command: string }
+  | { kind: "composer"; draft: DraftTarget }
   | { kind: "message"; text: string }
   | { kind: "review"; preview: Preview; raw: string }
   | { kind: "settings"; item: Installed; values: Record<string, SettingValue> }
@@ -38,6 +43,7 @@ type Page =
   | { kind: "output"; result: Output };
 
 const permissions: Record<string, string> = {
+  "chat.readDraft": "仅在选择输入框操作后读取当前草稿。修改需手动应用，不会自动发送",
   "chat.readSelectedMessage": "仅在手动调用时读取选中的一条消息",
   "chat.readReceivedMessages": "后台读取单聊和群聊中每条已完成的助手回复正文",
   "chat.readSentMessages": "后台读取你从单聊和群聊发送的每条新消息正文",
@@ -49,11 +55,19 @@ const permissions: Record<string, string> = {
   storage: "在本机保存本扩展的数据",
 };
 const menus: Record<Menu, string> = {
+  view: "工作台页面", composer: "输入框菜单", statusBar: "状态栏",
   commandPalette: "命令面板", chatMessage: "消息菜单", sidebar: "侧边栏", tool: "文本工具",
 };
 const request = <T>(request: object) => invoke<T>("extension_workbench", { request });
 let installed: Installed[] = [];
 let available = false;
+let status: Record<string,string> = {};
+
+function sync(snap: Snapshot, changedId?: string) {
+  installed = snap.items;
+  status = snap.status;
+  registerPages(contributions().filter(c => c.menu === "view"), changedId);
+}
 let lastAccount = "";
 const accountKey = (key: AccountKey | null) => JSON.stringify([key?.providerId, key?.uuid]);
 
@@ -61,7 +75,7 @@ export async function startWorkbench(account: AccountKey | null): Promise<boolea
   lastAccount = accountKey(account);
   const snap = await request<Snapshot>({ op: "start" });
   available = true;
-  installed = snap.items;
+  sync(snap);
   return installed.some(item => item.enabled);
 }
 
@@ -80,7 +94,7 @@ function contributions() {
 }
 
 export function paletteItems(query: string) {
-  const items = contributions().filter(c => c.menu !== "chatMessage").map(c => ({
+  const items = contributions().filter(c => c.menu !== "chatMessage" && c.menu !== "composer").map(c => ({
     label: c.title, tag: c.owner, action: "workbench-run", payload: c.command,
   }));
   if (available) items.unshift({ label: t("管理工作台扩展"), tag: t("扩展"), action: "workbench", payload: "" });
@@ -92,6 +106,27 @@ export function boundCommand(ev: KeyboardEvent) {
   if (ev.target instanceof HTMLElement && (ev.target.isContentEditable || ev.target.closest("input,textarea,select"))) return;
   if (!/^Key[A-Z]$/.test(ev.code)) return;
   return contributions().find(c => c.keybinding === "Alt+Shift+" + ev.code.slice(-1))?.command;
+}
+
+export function statusBar() {
+  const items = contributions().filter(c => c.menu === "statusBar");
+  if (!items.length) return "";
+  return `<div class="wb-status">${items.map(c => `<button type="button" class="lg-topbar-chip"
+    data-wb-status="${esc(c.command)}" title="${esc(c.owner + " · " + c.title)}">${esc(status[c.command] ?? c.title)}</button>`).join("")}</div>`;
+}
+
+export function updateStatus(labels: Record<string,string>) {
+  status = labels;
+  document.querySelectorAll<HTMLElement>("[data-wb-status]").forEach(el => {
+    const command = el.dataset.wbStatus!;
+    el.textContent = status[command] ?? contributions().find(c => c.command === command)?.title ?? "";
+  });
+}
+
+export function composerButton() {
+  if (!contributions().some(c => c.menu === "composer")) return "";
+  return `<button type="button" class="btn direct-attach-btn" data-wb-compose
+    title="${tr("草稿扩展")}" aria-label="${tr("草稿扩展")}">⋯</button>`;
 }
 
 export function sidebarButton(): string {
@@ -131,8 +166,8 @@ function action(op: string, label: string, id = "", style = ""): string {
 }
 
 function commandList(items: Command[]): string {
-  return items.map(c => c.menu === "chatMessage"
-    ? `<span class="plugin-card-ver">${tr("消息菜单")} · ${esc(c.title)}</span>`
+  return items.map(c => c.menu === "chatMessage" || c.menu === "composer"
+    ? `<span class="plugin-card-ver">${tr(menus[c.menu])} · ${esc(c.title)}</span>`
     : action("run", c.title + (c.keybinding ? "  " + c.keybinding : ""), c.command)).join("");
 }
 
@@ -172,11 +207,14 @@ export class WorkbenchView {
 
   close() {
     this.closed = true;
+    if (this.page.kind === "view") clearPage();
     this.cancelApproval();
   }
   private error = "";
   private notice = "";
-  constructor(private repaint: () => void, page: Page = { kind: "manage" }) { this.page = page; }
+  private draft?: DraftTarget;
+  constructor(private repaint: () => void, page: Page = { kind: "manage" },
+    private openPage?: (command: string) => void) { this.page = page; }
 
   private async task(fn: () => Promise<void>) {
     if (this.busy || this.closed) return;
@@ -188,8 +226,10 @@ export class WorkbenchView {
     finally { this.busy = false; this.repaint(); }
   }
 
-  private async update(req: object) {
-    installed = (await request<Snapshot>(req)).items;
+  private async update(req: {op: string; id?: string; [key:string]: unknown}) {
+    const changed = req.op === "install" && this.page.kind === "review" ? this.page.preview.manifest.id : req.id;
+    sync(await request<Snapshot>(req), changed);
+    this.draft = undefined;
     this.page = { kind: "manage" };
   }
 
@@ -204,6 +244,14 @@ export class WorkbenchView {
     const c = contributions().find(item => item.command === command);
     const p = this.page;
     if (!c) return;
+    if (c.menu === "view") {
+      if (this.openPage) return this.openPage(command);
+      this.page = { kind: "view", command };
+      this.repaint();
+      return;
+    }
+    if (c.menu === "composer" && p.kind !== "composer") return;
+    this.draft = c.menu === "composer" && p.kind === "composer" ? p.draft : undefined;
     if (c.menu === "tool" && p.kind !== "input") {
       this.page = { kind: "input", command, value: "" };
       this.repaint();
@@ -212,7 +260,7 @@ export class WorkbenchView {
     return this.task(async () => {
       const result = await request<Output>({ op: "run", command,
         message: c.menu === "chatMessage" && p.kind === "message" ? p.text : undefined,
-        input: p.kind === "input" ? p.value : undefined });
+        input: c.menu === "tool" && p.kind === "input" ? p.value : this.draft?.text });
       this.present(result);
     });
   }
@@ -250,11 +298,18 @@ export class WorkbenchView {
             ${action("pick", t("导入 .dhx.json"), "", "primary")}
             ${!lab || lab.manifest.version === "1.0.0" ? action("demo", t(lab ? "更新示例 · 消息统计" : "试用示例 · 消息统计")) : ""}
             ${!installed.some(i => i.manifest.id === "sample.writing-desk") ? action("desk", t("试用示例 · 写作台")) : ""}
+            ${!installed.some(i => i.manifest.id === "sample.snippet-shelf") ? action("shelf", t("试用示例 · 片段架")) : ""}
             <input hidden type="file" accept=".json" id="wb-package">
           </div>
           <div class="plugins-scroll-list">${installed.map(card).join("") ||
             `<div class="wb-empty">${tr("暂无工作台扩展。可以先试用消息统计，体验从聊天消息运行命令。")}</div>`}</div>`;
       }
+      case "view":
+        return renderPage(p.command);
+      case "composer":
+        return `<div class="modal-desc">${tr("仅把当前草稿正文交给选中的扩展。应用前可以预览。")}</div>
+          <div class="plugins-scroll-list">${contributions().filter(c => c.menu === "composer")
+            .map(c => action("run", c.owner + "  ·  " + c.title, c.command)).join("")}</div>`;
       case "message":
       case "sidebar":
         return `<div class="modal-desc">${p.kind === "message" ? tr("仅将这条消息的正文交给你选择的扩展。") : tr("选择要运行的侧边栏命令。")}</div>
@@ -328,8 +383,9 @@ export class WorkbenchView {
       }
       case "output":
         return `<span class="plugin-card-ver">${esc(p.result.id)}</span>
-          <strong>${esc(p.result.panel?.title ?? t("命令结果"))}</strong>
-          <pre class="wb-output">${esc(p.result.panel?.text ?? t("命令已完成"))}</pre>`;
+          <strong>${esc(p.result.panel?.title ?? t(this.draft && p.result.panel?.draft ? "草稿预览" : "命令结果"))}</strong>
+          <pre class="wb-output">${esc(p.result.panel?.text ?? t("命令已完成"))}</pre>
+          ${this.draft && p.result.panel?.draft ? action("applyDraft", t("应用到输入框"), "", "primary") : ""}`;
     }
   }
 
@@ -391,7 +447,15 @@ export class WorkbenchView {
         const item = installed.find(i => i.manifest.id === id);
         if (op === "pick") return document.getElementById("wb-package")?.click();
         if (op === "run") return void this.execute(id);
+        if (op === "applyDraft" && p.kind === "output" && p.result.panel?.draft && this.draft) {
+          if (!this.draft.apply(p.result.panel.text)) {
+            this.error = t("会话或草稿已变化，请重新运行扩展。");
+            this.repaint();
+          }
+          return;
+        }
         if (op === "back") {
+          if (p.kind === "view") clearPage();
           this.cancelApproval();
           return void this.refresh();
         }
@@ -405,6 +469,7 @@ export class WorkbenchView {
         if (op === "settings" && item) this.page = { kind: "settings", item, values: { ...item.settings } };
         else if (op === "remove" && item) this.page = { kind: "remove", item };
         else return void this.task(async () => {
+          if (op === "shelf") await this.preview(shelf);
           if (op === "desk") await this.preview(desk);
           if (op === "demo") await this.preview(sample);
           if (op === "install" && p.kind === "review") {
@@ -419,4 +484,25 @@ export class WorkbenchView {
       };
     });
   }
+}
+
+// Capture only the input selected by the user. Resolve it again when applying
+// because a snapshot can switch conversations or replace the original DOM.
+export function captureDraft(field: HTMLTextAreaElement, owner: () => string | null,
+  close: () => void): DraftTarget | undefined {
+  const { id, value: text } = field;
+  const key = field.dataset.wbConversation;
+  if (!key || key !== owner()) return;
+  return {
+    text,
+    apply(proposed) {
+      const current = document.getElementById(id);
+      if (!(current instanceof HTMLTextAreaElement) || current.disabled || current.readOnly ||
+          current.dataset.wbConversation !== key || owner() !== key || current.value !== text) return false;
+      current.value = proposed;
+      current.dispatchEvent(new Event("input", { bubbles: true }));
+      close();
+      return true;
+    },
+  };
 }

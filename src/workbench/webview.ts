@@ -1,14 +1,16 @@
-// These controls are the entire view protocol. The extension never supplies
-// HTML, styles, URLs or scripts. Event handlers belong to the manager.
+// The host owns DOM, attributes and event handlers. Rust checks every tag,
+// presentation property and command before the tree reaches this renderer.
 export type Control =
   | { type: "heading" | "text"; text: string }
   | { type: "input"; key: string; label: string; value: string; multiline: boolean }
   | { type: "select"; key: string; label: string; options: string[]; value: string }
   | { type: "button"; key: string; label: string }
+  | { type: "command"; command: string; label: string }
+  | { type: "element"; tag: string; style: Record<string,string>; controls: Control[] }
   | { type: "section"; label: string; controls: Control[] };
 
 export function mountView(frame: HTMLIFrameElement, controls: Control[], values: Record<string, string>,
-  disabled: boolean, submit: (key: string) => void) {
+  disabled: boolean, submit: (key: string) => void, run?: (command: string) => void) {
   // about:blank inherits the parent origin. The sandbox allows only the
   // manager to populate its DOM, with scripts, forms and popups disabled.
   const doc = frame.contentDocument;
@@ -20,6 +22,11 @@ export function mountView(frame: HTMLIFrameElement, controls: Control[], values:
   style.textContent = `
     :root { color-scheme: light dark; font: 14px/1.55 system-ui, sans-serif; }
     body { padding: 10px 12px; margin: 0; color: CanvasText; background: Canvas; overflow-wrap: anywhere; }
+    body.page { padding: clamp(16px, 3vw, 36px); max-width: 1024px; margin: auto; }
+    body.page h3 { font-size: 1.35em; font-weight: 650; }
+    body.page label { font-size: 13px; font-weight: 550; }
+    body.page :is(input,select,textarea) { font-weight: 400; padding: 10px 12px; border-color: #8796a959; font-size: 14px; }
+    body.page :is(input,select,textarea):focus-visible { outline: 2px solid #178273; }
     h3, p, details, label { display: block; margin: 0 0 12px; }
     h3 { font-size: 1.1em; }
     p { white-space: pre-wrap; }
@@ -42,6 +49,13 @@ export function mountView(frame: HTMLIFrameElement, controls: Control[], values:
           const text = doc.createElement(item.type === "heading" ? "h3" : "p");
           text.textContent = item.text;
           container.append(text);
+          break;
+        }
+        case "element": {
+          const element = doc.createElement(item.tag);
+          for (const [key, value] of Object.entries(item.style)) element.style.setProperty(key, value);
+          populate(element, item.controls);
+          container.append(element);
           break;
         }
         case "section": {
@@ -82,20 +96,23 @@ export function mountView(frame: HTMLIFrameElement, controls: Control[], values:
           container.append(label);
           break;
         }
+        case "command":
         case "button": {
           const button = doc.createElement("button");
           button.textContent = item.label;
           button.type = "button";
           button.disabled = disabled;
-          button.onclick = () => submit(item.key);
+          button.onclick = () => item.type === "button" ? submit(item.key) : run?.(item.command);
           container.append(button);
           break;
         }
       }
     }
   };
+  doc.body.classList.toggle("page", !!run);
   doc.body.replaceChildren();
   populate(doc.body, controls);
+  if (run) return; // Persistent pages fill the stage.
   // Let the frame fit short views and scroll internally for long ones.
   const resize = () => { frame.style.height = Math.min(460, doc.body.offsetHeight + 4) + "px"; };
   doc.body.addEventListener("toggle", resize, true);

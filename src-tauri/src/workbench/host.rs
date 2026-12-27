@@ -1,9 +1,13 @@
 use super::manifest::*;
-use super::rpc::{Rpc, Values, MAX_STEPS};
+use super::rpc::{self, Control, Rpc, Values, MAX_STEPS};
 use super::ExtensionRuntime;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, fs, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::PathBuf,
+};
 
 const MAX_INSTALLED: usize = 32;
 const MAX_ACTIVE: usize = 8;
@@ -22,16 +26,28 @@ struct Installed {
 struct Panel {
     title: Option<String>,
     text: String,
+    #[serde(default)]
+    draft: bool,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Outcome {
     storage: Data,
+    controls: Option<Vec<Control>>,
+    #[serde(default)]
+    status: Values,
+    #[serde(default)]
+    refresh: BTreeSet<String>,
     output: Option<Panel>,
     rpc: Option<Rpc>,
     #[serde(default)]
     reply: Value,
+}
+
+struct Page {
+    token: String,
+    controls: Vec<Control>,
 }
 
 struct Pending {
@@ -74,6 +90,13 @@ pub enum Request {
         message: Option<String>,
         #[serde(default)]
         input: Option<String>,
+    },
+    RenderView {
+        command: String,
+        token: Option<String>,
+        action: Option<String>,
+        #[serde(default)]
+        values: Values,
     },
     SubmitView {
         id: String,
@@ -119,7 +142,16 @@ pub struct Host {
     errors: BTreeMap<String, String>,
     last_event: BTreeMap<String, Panel>,
     pending: BTreeMap<String, Pending>,
+    pages: BTreeMap<String, Page>,
+    pub(super) status: Values,
+    pub(super) refresh: BTreeSet<String>,
     started: bool,
+}
+
+fn owned_by(command: &str, id: &str) -> bool {
+    command
+        .rsplit_once('.')
+        .is_some_and(|(owner, _)| owner == id)
 }
 
 impl Host {
@@ -159,6 +191,9 @@ impl Host {
             errors: BTreeMap::new(),
             last_event: BTreeMap::new(),
             pending: BTreeMap::new(),
+            pages: BTreeMap::new(),
+            status: Values::new(),
+            refresh: BTreeSet::new(),
             started: false,
         })
     }
@@ -202,6 +237,11 @@ impl Host {
     }
 
     fn dispatch(&mut self, id: &str, args: Value) -> Result<Outcome, String> {
+        let page = args["op"] == "view";
+        let may_refresh = args["op"] == "event"
+            || args["op"] == "export"
+            || args["op"] == "run"
+            || args["op"] == "resume";
         let interactive = args["op"] == "run" || args["op"] == "resume";
         let result = self
             .active
@@ -216,6 +256,36 @@ impl Host {
                 return Err("只有交互命令可以请求宿主，导出命令不可嵌套调用".into());
             }
             rpc.validate(&record.package.manifest)?;
+        }
+        let manifest = &record.package.manifest;
+        match (&out.controls, page) {
+            (Some(controls), true) => rpc::validate_page(controls, manifest)?,
+            (None, false) => (),
+            _ => return Err("页面应返回控件列表".into()),
+        }
+        // A render callback may not recursively invalidate itself or other pages.
+        if !out.refresh.is_empty()
+            && (!may_refresh
+                || out.rpc.is_some()
+                || out.refresh.iter().any(|key| {
+                    !manifest
+                        .contributes
+                        .commands
+                        .iter()
+                        .any(|c| c.command == *key && c.menu == Menu::View)
+                }))
+        {
+            return Err("只能从命令或事件刷新本扩展已声明的页面".into());
+        }
+        if out.status.iter().any(|(key, text)| {
+            !label(text)
+                || !manifest
+                    .contributes
+                    .commands
+                    .iter()
+                    .any(|c| c.menu == Menu::StatusBar && c.command == *key)
+        }) {
+            return Err("状态项未声明或文本无效".into());
         }
         if out.storage != record.storage {
             if !record
@@ -239,6 +309,14 @@ impl Host {
             updated.storage = out.storage.clone();
             self.save(updated)?;
         }
+        self.status.retain(|key, _| !owned_by(key, id));
+        self.status.extend(out.status.clone());
+        self.refresh.extend(
+            out.refresh
+                .iter()
+                .filter(|key| self.pages.contains_key(*key))
+                .cloned(),
+        );
         Ok(out)
     }
 
@@ -366,6 +444,12 @@ impl Host {
         self.call(id, args)
     }
 
+    fn clear_ui(&mut self, id: &str) {
+        self.refresh.retain(|key| !owned_by(key, id));
+        self.pages.retain(|key, _| !owned_by(key, id));
+        self.status.retain(|key, _| !owned_by(key, id));
+    }
+
     fn stop(&mut self, id: &str) {
         self.last_event.remove(id);
         self.pending.remove(id);
@@ -374,11 +458,13 @@ impl Host {
             let _ = self.call(id, json!({"op":"deactivate"}));
             self.active.remove(id);
         }
+        self.clear_ui(id);
         self.errors.remove(id);
     }
 
     fn report<T>(&mut self, id: &str, result: Result<T, String>) -> Result<T, String> {
         if let Err(err) = &result {
+            self.clear_ui(id);
             self.active.remove(id);
             self.errors
                 .insert(id.to_owned(), err.chars().take(512).collect());
@@ -414,6 +500,56 @@ impl Host {
         }
     }
 
+    // A mounted page is a snapshot, never a suspended command. While it is
+    // open the extension can still handle events and other commands.
+    fn render_view(
+        &mut self,
+        command: String,
+        token: Option<String>,
+        action: Option<String>,
+        values: Values,
+    ) -> Result<Value, String> {
+        let id = command.rsplit_once('.').ok_or("命令格式错误")?.0;
+        let record = self.get(id)?;
+        if !record.enabled
+            || self.pending.contains_key(id)
+            || !record
+                .package
+                .manifest
+                .contributes
+                .commands
+                .iter()
+                .any(|c| c.command == command && c.menu == Menu::View)
+        {
+            return Err("页面未声明、停用或忙碌".into());
+        }
+        match (&token, &action) {
+            (None, None) if values.is_empty() => (),
+            (Some(token), Some(action)) => {
+                let previous = self
+                    .pages
+                    .get(&command)
+                    .filter(|p| p.token == *token)
+                    .ok_or("页面已过期，请刷新")?;
+                rpc::check_fields(&previous.controls, action, &values)?;
+            }
+            _ => return Err("无效页面操作".into()),
+        }
+        let result = self.activate(id).and_then(|_| {
+            self.dispatch(
+                id,
+                json!({
+                    "op":"view","command":command,"args":{"action":action,"values":values}
+                }),
+            )
+        });
+        let controls = self.report(id, result)?.controls.ok_or("页面未返回控件")?;
+        let token = uuid::Uuid::new_v4().to_string();
+        let page = json!({"token":token,"controls":controls});
+        self.pages.insert(command, Page { token, controls });
+        Ok(page)
+    }
+
     fn run(
         &mut self,
         command: String,
@@ -431,6 +567,9 @@ impl Host {
             .iter()
             .find(|c| c.command == command)
             .ok_or("未声明该命令")?;
+        if cmd.menu == Menu::View {
+            return Err("请通过页面入口打开".into());
+        }
         let args = if cmd.menu == Menu::ChatMessage {
             if !m.permissions.contains(&Permission::Selected) {
                 return Err("没有所选消息读取权限".into());
@@ -444,11 +583,22 @@ impl Host {
             if message.is_some() {
                 return Err("只有消息菜单可以读取消息".into());
             }
-            let text = input.unwrap_or_default();
-            if text.len() > 8192 {
-                return Err("命令输入超过 8 KiB".into());
+            if cmd.menu == Menu::Composer {
+                if !m.permissions.contains(&Permission::Draft) {
+                    return Err("没有草稿读取权限".into());
+                }
+                let draft = input.ok_or("需要打开聊天输入框")?;
+                if draft.len() > 64 * 1024 {
+                    return Err("草稿超过 64 KiB".into());
+                }
+                json!({"draft":draft})
+            } else {
+                let text = input.unwrap_or_default();
+                if text.len() > 8192 {
+                    return Err("命令输入超过 8 KiB".into());
+                }
+                json!({"input":text})
             }
-            json!({"input":text})
         };
         self.interact(&id, json!({"op":"run","command":command,"args":args}), 0)
     }
@@ -532,6 +682,12 @@ impl Host {
                 input,
             } => return self.run(command, message, input),
             Request::Approve { .. } => return Err("需要由管理页面确认".into()),
+            Request::RenderView {
+                command,
+                token,
+                action,
+                values,
+            } => return self.render_view(command, token, action, values),
             Request::SubmitView {
                 id,
                 token,
@@ -625,7 +781,7 @@ impl Host {
                 })
             })
             .collect();
-        Ok(json!({"items":items}))
+        Ok(json!({"items":items,"status":self.status}))
     }
 
     fn start_if_requested(&mut self, id: &str) {

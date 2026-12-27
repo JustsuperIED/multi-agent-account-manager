@@ -264,9 +264,9 @@ fn agent_call_requires_permission_consent_and_same_live_instance() {
 #[tokio::test]
 async fn worker_routes_only_opted_in_events_and_enforces_channel_policy() {
     let f = Fixture::new();
-    let disabled = Workbench::new(f.0.clone(), false);
+    let disabled = Workbench::new(f.0.clone(), false, |_| {});
     assert!(disabled.request(Request::List).await.is_err());
-    let worker = Workbench::new(f.0.clone(), true);
+    let worker = Workbench::new(f.0.clone(), true, |_| {});
     let mut pkg: Value = serde_json::from_str(&fixture(
         r#"
       const dh = require('diehao');
@@ -590,4 +590,161 @@ fn missing_command_retry_loop_has_a_budget_and_releases_the_caller() {
         h.handle(Request::List).unwrap()["items"][0]["active"],
         false
     );
+}
+
+const SHELF: &str = include_str!("../../../examples/snippet-shelf.dhx.json");
+const OPEN: &str = "sample.snippet-shelf.open";
+const INSERT: &str = "sample.snippet-shelf.insert";
+const RECENT: &str = "sample.snippet-shelf.recent";
+
+#[test]
+fn mounted_pages_coexist_with_commands_and_validate_each_interaction() {
+    let f = Fixture::new();
+    let mut h = f.open();
+    assert_eq!(install(&mut h, SHELF)["status"][RECENT], "片段 0");
+    let initial = json!({"op":"renderView", "command": OPEN});
+    let page = send(&mut h, initial.clone()).unwrap();
+    assert!(run(&mut h, OPEN, None).is_err());
+    assert!(run(&mut h, INSERT, None).is_err());
+    assert!(send(&mut h, json!({"op":"renderView", "command": RECENT})).is_err());
+    assert_eq!(
+        run(&mut h, "sample.snippet-shelf.save", Some("A")).unwrap(),
+        "已收藏到片段架"
+    );
+    let add = json!({"op":"renderView","command":OPEN,"token":page["token"],"action":"add","values":{"query":"","content":"B"}});
+    for (field, value) in [
+        ("action", json!("remove-1")),
+        ("token", json!("stale")),
+        ("values", json!({"query":""})),
+        ("values", json!({"query":"","content":"hi","extra":"!"})),
+    ] {
+        let mut invalid = add.clone();
+        invalid[field] = value;
+        assert!(send(&mut h, invalid).is_err());
+    }
+    let next = send(&mut h, add.clone()).unwrap();
+    assert!(send(&mut h, add).is_err());
+    assert_eq!(
+        next["controls"][2]["controls"][0]["controls"][0]["text"],
+        "B"
+    );
+    assert_eq!(h.handle(Request::List).unwrap()["status"][RECENT], "片段 2");
+    let remove = json!({"op":"renderView","command":OPEN,"token":next["token"],"action":"remove-1","values":{"query":"","content":""}});
+    let last = send(&mut h, remove).unwrap();
+    assert_eq!(run(&mut h, RECENT, None).unwrap(), "B");
+    let replay = json!({"op":"renderView","command":OPEN,"token":last["token"],"action":"remove-2","values":{"query":"","content":""}});
+    let id = "sample.snippet-shelf";
+    send(&mut h, json!({"op":"reload","id":id})).unwrap();
+    assert!(send(&mut h, replay).is_err());
+    assert_eq!(run(&mut h, RECENT, None).unwrap(), "B");
+    let disabled = send(&mut h, json!({"op":"toggle","id":id,"enabled":false})).unwrap();
+    assert_eq!(disabled["status"], json!({}));
+    assert!(send(&mut h, initial).is_err());
+}
+
+#[test]
+fn composer_proposes_changes_only_after_explicit_selection() {
+    let f = Fixture::new();
+    let mut h = f.open();
+    install(&mut h, SHELF);
+    run(&mut h, "sample.snippet-shelf.save", Some("你好")).unwrap();
+    let edit = send(&mut h, json!({"op":"run","command":INSERT,"input":"草稿"})).unwrap();
+    assert_eq!(edit["approval"]["kind"], "view");
+    assert!(send(&mut h, json!({"op":"renderView","command":OPEN})).is_err());
+    let result = send(
+        &mut h,
+        json!({"op":"submitView","id":edit["id"],"token":edit["approval"]["token"],
+        "action":"preview","values":{"snippet":"1. 你好"}}),
+    )
+    .unwrap();
+    assert_eq!(result["panel"]["draft"], true);
+    assert_eq!(result["panel"]["text"], "草稿\n你好");
+    for permission in ["chat.readDraft", "window.webview"] {
+        let mut pkg: Value = serde_json::from_str(SHELF).unwrap();
+        pkg["manifest"]["permissions"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|p| p != permission);
+        assert!(send(&mut h, json!({"op":"preview","raw":pkg.to_string()})).is_err());
+    }
+    for idx in [0, 2] {
+        let mut pkg: Value = serde_json::from_str(SHELF).unwrap();
+        pkg["manifest"]["contributes"]["commands"][idx]["exportTo"] = json!(["another.extension"]);
+        assert!(send(&mut h, json!({"op":"preview","raw":pkg.to_string()})).is_err());
+    }
+}
+
+#[test]
+fn page_layout_and_status_updates_cannot_escape_the_extension() {
+    let f = Fixture::new();
+    let mut h = f.open();
+    for bad in [
+        json!({"type":"element","tag":"script","controls":[{"type":"text","text":"x"}]}),
+        json!({"type":"element","tag":"div","style":{"position":"fixed"},"controls":[{"type":"text","text":"x"}]}),
+        json!({"type":"element","tag":"div","style":{"color":"url(foo)"},"controls":[{"type":"text","text":"x"}]}),
+        json!({"type":"command","command":"other.sample.run","label":"Go"}),
+        json!({"type":"command","command":INSERT,"label":"Go"}),
+    ] {
+        let mut pkg: Value = serde_json::from_str(SHELF).unwrap();
+        pkg["manifest"]["contributes"]["commands"]
+            .as_array_mut()
+            .unwrap()
+            .truncate(1);
+        pkg["code"] = json!(format!("exports.activate = () => require('diehao').window.registerView('{OPEN}', () => [{bad}]);"));
+        install(&mut h, &pkg.to_string());
+        assert!(send(&mut h, json!({"op":"renderView","command":OPEN})).is_err());
+    }
+    let mut pkg: Value = serde_json::from_str(SHELF).unwrap();
+    pkg["code"] = json!(pkg["code"].as_str().unwrap().replace(
+        "setStatusBarText(recent,",
+        "setStatusBarText('other.sample.status',"
+    ));
+    let snap = install(&mut h, &pkg.to_string());
+    assert_eq!(snap["status"], json!({}));
+    assert!(snap["items"][0]["error"]
+        .as_str()
+        .unwrap()
+        .contains("状态项"));
+}
+
+#[test]
+fn refresh_requests_are_scoped_and_cannot_cause_render_loops() {
+    let f = Fixture::new();
+    let mut h = f.open();
+    install(&mut h, SHELF);
+    let open = json!({"op":"renderView","command":OPEN});
+    send(&mut h, open.clone()).unwrap();
+    run(&mut h, "sample.snippet-shelf.order", None).unwrap();
+    assert_eq!(h.refresh.iter().collect::<Vec<_>>(), vec![OPEN]);
+    for (id, from_view) in [("other.extension.page", false), (OPEN, true)] {
+        let mut pkg: Value = serde_json::from_str(SHELF).unwrap();
+        pkg["manifest"]["contributes"]["commands"]
+            .as_array_mut()
+            .unwrap()
+            .truncate(1);
+        pkg["manifest"]["permissions"] = json!(["window.webview", "chat.readSentMessages"]);
+        pkg["manifest"]["activationEvents"] = json!(["onDidSendMessage"]);
+        pkg["code"] = json!(format!(
+            r#"
+            const dh = require("diehao");
+            exports.activate = () => {{
+              dh.chat.onDidSendMessage(() => dh.window.refreshView("{id}"));
+              dh.window.registerView("{OPEN}", () => {{
+                if ({from_view}) dh.window.refreshView("{OPEN}");
+                return [{{type:"text",text:"ok"}}];
+              }});
+            }};
+        "#
+        ));
+        install(&mut h, &pkg.to_string());
+        assert_eq!(send(&mut h, open.clone()).is_err(), from_view);
+        if !from_view {
+            h.event(
+                Event::OnDidSendMessage,
+                json!({"scope":"group","text":"hello"}),
+            );
+        }
+        assert!(h.refresh.is_empty());
+        assert!(h.handle(Request::List).unwrap()["items"][0]["error"].is_string());
+    }
 }

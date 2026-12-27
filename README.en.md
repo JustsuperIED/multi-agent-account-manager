@@ -124,7 +124,7 @@ Download from [GitHub Releases](https://github.com/ldjx7/multi-agent-account-man
 
 ## Workbench extensions
 
-Open **Plugin center → Workbench extensions** to try the message statistics sample or import a local extension. Press Ctrl + K or ⌘ + K on desktop to find commands. See the [development guide (Chinese)](docs/workbench-extensions.md), [TypeScript definitions](extension-sdk/index.d.ts), and [examples](examples).
+Open **Plugin center → Workbench extensions** to try [Snippet shelf](examples/snippet-shelf) or import a local extension. Save chat messages, organize them in a sidebar page, and preview snippets in a draft before applying them. Press Ctrl + K or ⌘ + K on desktop to find commands. See the [development guide (Chinese)](docs/workbench-extensions.md), [TypeScript definitions](extension-sdk/index.d.ts), and [examples](examples).
 
 ## Local Development
 

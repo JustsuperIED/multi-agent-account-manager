@@ -2,6 +2,8 @@
 globalThis.__dispatchExtension = (function createHost(load) {
   "use strict";
   const commands = new Map();
+  const status = new Map();
+  const refresh = new Set();
   const listeners = new Map();
   const subscriptions = [];
   let manifest, settings, data, providers, output;
@@ -23,8 +25,9 @@ globalThis.__dispatchExtension = (function createHost(load) {
     return subscribe(() => set.delete(callback));
   }
 
-  function register(id, callback, tool) {
-    if (!manifest.contributes.commands.some(c => c.command === id && (c.menu === "tool") === tool))
+  function register(id, callback, kind = "command") {
+    const kindOf = menu => ["tool", "view", "composer"].includes(menu) ? menu : "command";
+    if (!manifest.contributes.commands.some(c => c.command === id && kindOf(c.menu) === kind))
       throw Error("未声明命令或类型不匹配 " + id);
     if (commands.has(id) || typeof callback !== "function") throw Error("命令重复或回调无效 " + id);
     commands.set(id, callback);
@@ -63,16 +66,29 @@ globalThis.__dispatchExtension = (function createHost(load) {
   }
 
   const api = {
-    commands: { registerCommand: (id, cb) => register(id, cb, false), executeCommand },
-    tools: { registerTool: (id, cb) => register(id, cb, true), executeTool: execute },
+    commands: { registerCommand: (id, cb) => register(id, cb), executeCommand },
+    tools: { registerTool: (id, cb) => register(id, cb, "tool"), executeTool: execute },
     agents: { invoke, listProviders() { check("agents.listProviders"); return providers; } },
     chat: {
+      registerDraftAction(id, cb) {
+        check("chat.readDraft");
+        return register(id, async args => {
+          const text = await cb(args);
+          if (typeof text === "string") output = { draft: true, text };
+        }, "composer");
+      },
       onDidSendMessage: cb => listen("onDidSendMessage", cb),
       onDidReceiveMessage: cb => listen("onDidReceiveMessage", cb)
     },
     accounts: { onDidChangeActiveAccount: cb => listen("onDidChangeActiveAccount", cb) },
     configuration: { get: key => settings[key] },
     window: {
+      registerView: (id, cb) => register(id, cb, "view"),
+      refreshView(id) { refresh.add(id); },
+      setStatusBarText(id, text) {
+        if (text == null) status.delete(id);
+        else status.set(id, text);
+      },
       showInformationMessage(text) { output = { text: String(text) }; },
       showWebviewPanel({ title, controls }) {
         check("window.webview");
@@ -89,6 +105,13 @@ globalThis.__dispatchExtension = (function createHost(load) {
       else data.set(key, value);
     }
   };
+
+  function finish(result) {
+    // Queue invalidations across awaits until the command completes.
+    const views = result.rpc ? [] : [...refresh];
+    if (!result.rpc) refresh.clear();
+    return { storage: Object.fromEntries(data), status: Object.fromEntries(status), refresh: views, ...result };
+  }
 
   return async function dispatch(input) {
     output = null;
@@ -116,9 +139,12 @@ globalThis.__dispatchExtension = (function createHost(load) {
       }
     } else if (input.op === "event") {
       for (const cb of [...(listeners.get(input.event) || [])]) await cb(input.payload);
+    } else if (input.op === "view") {
+      const controls = await execute(input.command, input.args);
+      return finish({ controls });
     } else if (input.op === "export") {
       const reply = await execute(input.command, input.args);
-      return { storage: Object.fromEntries(data), reply: reply ?? null };
+      return finish({ reply: reply ?? null });
     } else if (input.op === "run" || input.op === "resume") {
       const pause = new Promise(resolve => { wake = resolve; });
       if (input.op === "run") {
@@ -131,12 +157,12 @@ globalThis.__dispatchExtension = (function createHost(load) {
       }
       const next = await Promise.race([pause, running.then(value => ({ value }))]);
       wake = undefined;
-      if (next.rpc) return { storage: Object.fromEntries(data), rpc: next.rpc };
+      if (next.rpc) return finish({ rpc: next.rpc });
       running = undefined;
       const result = next.value;
       if (!output && result != null)
         api.window.showInformationMessage(typeof result === "string" ? result : JSON.stringify(result));
     }
-    return { storage: Object.fromEntries(data), output };
+    return finish({ output });
   };
 })

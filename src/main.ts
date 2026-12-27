@@ -53,8 +53,10 @@ if (typeof window !== "undefined") {
 import "./styles.css";
 import {
   WorkbenchView, startWorkbench, observeAccount, paletteItems, boundCommand,
-  messageButton, selectedMessage, sidebarButton,
+  messageButton, selectedMessage, sidebarButton, composerButton, captureDraft, statusBar, updateStatus,
+  type DraftTarget,
 } from "./workbench";
+import { bindPage, pageId, pageRail, refreshPages } from "./workbench/pages";
 import {
   mountPluginFpView,
   navigatePluginFpView,
@@ -4945,12 +4947,35 @@ async function openSpecialThanksModal(force = false): Promise<void> {
   }
 }
 
-async function openWorkbench(source: "manage" | "run" | "message" | "sidebar", value = "") {
-  const page = source === "message" ? { kind: "message" as const, text: value }
+function openDraftMenu(field: HTMLTextAreaElement) {
+  const draft = captureDraft(field, () => {
+    if (!snapshot) return null;
+    if (field.id === "group-chat-input") {
+      const group = resolveEffectiveActiveGroup(snapshot);
+      return group ? "group:" + group.id : null;
+    }
+    const key = snapshot.activeAccount;
+    if (!key) return null;
+    const chat = snapshot.cueDirectChats?.find(c => (c.providerId ?? "cue") === key.providerId && c.accountUuid === key.uuid);
+    return `direct:${key.providerId}:${key.uuid}:${chat?.activeTopicId ?? ""}`;
+  }, () => {
+    void setModal({ kind: "none" }).then(() => document.getElementById(field.id)?.focus());
+  });
+  if (draft) void openWorkbench(draft);
+}
+
+async function openWorkbench(source: "manage" | "run" | "message" | "sidebar" | DraftTarget, value = "") {
+  const page = typeof source === "object" ? { kind: "composer" as const, draft: source }
+    : source === "message" ? { kind: "message" as const, text: value }
     : source === "sidebar" ? { kind: "sidebar" as const } : undefined;
   const view: WorkbenchView = new WorkbenchView(() => {
     if (modal.kind === "workbench" && modal.view === view) rerenderPreservingScroll();
-  }, page);
+  }, page, snapshot && !isMobilePlatform(snapshot.platform) ? command => {
+    changeDesktopTab(pageId(command));
+    lastSyncedDesktopLayoutKey = "";
+    void setModal({ kind: "none" });
+    syncDesktopLeftPaneWidthToBackend(true);
+  } : undefined);
   await setModal({ kind: "workbench", view });
   if (source === "run") await view.execute(value);
   if (source === "manage") await view.refresh();
@@ -7127,6 +7152,8 @@ function renderDesktopLeftRail(state: ManagerSnapshot): string {
     };
   });
 
+  if (!showingExtRail) dockEntries.push(...pageRail(desktopTab));
+
   const aiDomainIconSvg = `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M19 3v3M20.5 4.5h-3"/></svg>`;
   const extDomainIconSvg =
     railExtTab?.railIconSvg ||
@@ -7369,6 +7396,7 @@ function renderDesktopTopCapsuleBar(state: ManagerSnapshot): string {
         </div>
       </div>
       <div class="glass-topbar-right">
+        ${statusBar()}
         ${(() => {
           const cuEnabled = Boolean(state.settings.computerUse?.enabled);
           if (!cuEnabled && remoteCount <= 0) return "";
@@ -18703,10 +18731,12 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
           <button id="direct-template-btn" class="btn direct-attach-btn" type="button" title="${tHtml("管理 / 插入 Prompt 模板（输入 / 也可呼出）")}">${ICON_TEMPLATE}</button>
           <button id="direct-note-btn" class="btn direct-attach-btn" type="button" title="${tHtml("从笔记本引用内容")}">${ICON_NOTEBOOK_SM}</button>
           ${!isMobile ? `<button class="btn direct-attach-btn" data-insert-workflow-prompt="direct" type="button" title="${tHtml("让当前 AI 生成可导入创意工作台的工作流")}">✨</button>` : ""}
+          ${composerButton()}
           <div class="composer-input-box">
             ${attachTrayHtml}
             <textarea
               id="cue-direct-input"
+              data-wb-conversation="${escapeHtml(owner)}"
               class="group-chat-input"
               rows="1"
               placeholder="${escapeHtml(inputPlaceholder)}"
@@ -21325,6 +21355,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
             <button id="group-template-btn" class="btn direct-attach-btn" type="button" title="${tHtml("Prompt 快捷指令模板（输入 / 呼出）")}">${ICON_TEMPLATE}</button>
             <button id="group-note-btn" class="btn direct-attach-btn" type="button" title="${tHtml("从笔记本引用内容")}">${ICON_NOTEBOOK_SM}</button>
             ${!isMobilePlatform(state.platform) ? `<button class="btn direct-attach-btn" data-insert-workflow-prompt="group" type="button" title="${tHtml("让群内 AI 生成可导入创意工作台的工作流")}">✨</button>` : ""}
+            ${composerButton()}
             <div class="composer-input-box">
               ${
                 activeQuoteMsg
@@ -21337,6 +21368,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
               ${renderComposerAttachTray(groupAttachedFiles[activeGroup.id] ?? [], "data-remove-group-attach-idx")}
               <textarea
                 id="group-chat-input"
+                data-wb-conversation="group:${escapeHtml(activeGroup.id)}"
                 class="group-chat-input"
                 rows="1"
                 placeholder="${isMobilePlatform(state.platform) ? t("输入消息，@ 点名…") : t("输入消息，输入 @ 可点名成员，输入 / 可调出提示词模板（Enter 发送，Shift+Enter 换行）")}"
@@ -21583,6 +21615,11 @@ function render(): void {
     }
   } else {
     syncDesktopNoticeAutoDismiss(snapshot);
+    if (desktopTab.startsWith("wb:") && !findDesktopExtensionTab(desktopTab)) {
+      changeDesktopTab("chats");
+      lastSyncedDesktopLayoutKey = "";
+      syncDesktopOverlayActive();
+    }
     const activeExtTab = findDesktopExtensionTab(desktopTab);
     const fullWidthExtStage = Boolean(activeExtTab?.fullWidthStage);
     const splitWorkspaceActive = isDesktopSplitWorkspaceActive();
@@ -22803,7 +22840,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     btn.addEventListener("click", () => {
       const next = btn.dataset.desktopTab as DesktopTab | undefined;
       if (!next) return;
-      trackFeature(`tab.${next}`);
+      trackFeature(next.startsWith("wb:") ? "tab.workbench" : `tab.${next}`);
       changeDesktopTab(next);
       desktopRailAiPage = 0;
       desktopQuickMenuOpen = false;
@@ -23978,6 +24015,16 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   });
 
   if (modal.kind === "workbench") modal.view.bind();
+  bindPage(command => void openWorkbench("run", command));
+  document.querySelectorAll<HTMLElement>("[data-wb-status]").forEach(button => {
+    button.onclick = () => void openWorkbench("run", button.dataset.wbStatus);
+  });
+  document.querySelectorAll<HTMLElement>("[data-wb-compose]").forEach(button => {
+    button.onclick = () => {
+      const field = button.parentElement?.querySelector<HTMLTextAreaElement>("textarea[data-wb-conversation]");
+      if (field) openDraftMenu(field);
+    };
+  });
   document.querySelector("[data-wb-manage]")?.addEventListener("click", () => void openWorkbench("manage"));
   document.querySelector("[data-wb-sidebar]")?.addEventListener("click", () => void openWorkbench("sidebar"));
   bindPluginsModalEvents({
@@ -36556,6 +36603,10 @@ async function bootstrap(): Promise<void> {
     renderFatalBootstrapError(error);
     return;
   }
+  void listen<{status: Record<string,string>; refresh: string[]}>("workbench-ui", ({ payload }) => {
+    updateStatus(payload.status);
+    refreshPages(payload.refresh);
+  }, { target: "manager" }).catch(() => {});
   void startWorkbench(snapshot.activeAccount).then(changed => {
     if (changed && modal.kind === "none") rerenderPreservingScroll();
   }).catch(() => { /* Local extensions are unavailable on restricted builds. */ });

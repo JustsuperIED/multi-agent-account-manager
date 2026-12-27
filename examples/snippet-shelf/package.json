@@ -1,0 +1,23 @@
+{
+  "name": "snippet-shelf",
+  "version": "1.0.0",
+  "private": true,
+  "main": "src/extension.ts",
+  "diehao": {
+    "schema": "diehao.extension/1",
+    "id": "sample.snippet-shelf",
+    "name": "片段架",
+    "description": "收藏消息，整理自己的常用片段，在单聊或群聊中选择片段插入草稿。数据仅保存在本机。",
+    "permissions": ["window.webview", "storage", "chat.readSelectedMessage", "chat.readDraft"],
+    "activationEvents": ["onStartupFinished"],
+    "contributes": {
+      "commands": [
+        { "command": "sample.snippet-shelf.open", "title": "片段架", "menu": "view", "keybinding": "Alt+Shift+S" },
+        { "command": "sample.snippet-shelf.save", "title": "收藏到片段架", "menu": "chatMessage" },
+        { "command": "sample.snippet-shelf.insert", "title": "插入收藏片段", "menu": "composer" },
+        { "command": "sample.snippet-shelf.order", "title": "切换片段排序", "menu": "commandPalette" },
+        { "command": "sample.snippet-shelf.recent", "title": "最近收藏", "menu": "statusBar" }
+      ]
+    }
+  }
+}

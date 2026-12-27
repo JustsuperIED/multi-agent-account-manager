@@ -42,7 +42,11 @@ fn provider_list() -> Vec<Value> {
 }
 
 impl Workbench {
-    pub fn new(directory: PathBuf, allowed: bool) -> Self {
+    pub fn new(
+        directory: PathBuf,
+        allowed: bool,
+        ui_changed: impl Fn(Value) + Send + 'static,
+    ) -> Self {
         if !allowed {
             return Self(None);
         }
@@ -51,6 +55,7 @@ impl Workbench {
             .name("extension-host".into())
             .spawn(move || {
                 let mut host = Host::open(directory);
+                let mut previous = rpc::Values::new();
                 while let Ok(job) = rx.recv() {
                     match job {
                         Job::Handle(request, reply) => {
@@ -69,6 +74,12 @@ impl Workbench {
                             drop(host);
                             let _ = done.send(());
                             break;
+                        }
+                    }
+                    if let Ok(h) = &mut host {
+                        if h.status != previous || !h.refresh.is_empty() {
+                            ui_changed(json!({"status":h.status, "refresh":std::mem::take(&mut h.refresh)}));
+                            previous.clone_from(&h.status);
                         }
                     }
                 }

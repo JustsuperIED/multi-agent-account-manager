@@ -1,6 +1,6 @@
 //! The manager can answer a suspended command, but cannot change its request
 //! or synthesize a response from another extension or Agent.
-use super::manifest::{label, token, Manifest, Permission};
+use super::manifest::{label, token, Manifest, Menu, Permission};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -51,10 +51,77 @@ pub(super) enum Control {
         key: String,
         label: String,
     },
+    Command {
+        command: String,
+        label: String,
+    },
+    Element {
+        tag: String,
+        #[serde(default)]
+        style: BTreeMap<String, String>,
+        controls: Vec<Control>,
+    },
     Section {
         label: String,
         controls: Vec<Control>,
     },
+}
+
+// No attributes, URLs, position, arbitrary CSS, or executable markup.
+fn presentation(tag: &str, style: &BTreeMap<String, String>) -> bool {
+    matches!(
+        tag,
+        "div"
+            | "article"
+            | "section"
+            | "header"
+            | "footer"
+            | "aside"
+            | "ul"
+            | "ol"
+            | "li"
+            | "blockquote"
+            | "pre"
+            | "table"
+            | "thead"
+            | "tbody"
+            | "tr"
+            | "th"
+            | "td"
+    ) && style.iter().all(|(name, value)| {
+        matches!(
+            name.as_str(),
+            "display"
+                | "flex"
+                | "flex-direction"
+                | "flex-wrap"
+                | "gap"
+                | "align-items"
+                | "justify-content"
+                | "grid-template-columns"
+                | "grid-column"
+                | "padding"
+                | "margin"
+                | "border"
+                | "border-radius"
+                | "color"
+                | "background-color"
+                | "font-size"
+                | "font-weight"
+                | "text-align"
+                | "line-height"
+                | "width"
+                | "max-width"
+        ) && value.len() <= 96
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b" #%.,()-".contains(&b))
+            && !value.to_ascii_lowercase().contains("url")
+    })
+}
+
+pub(super) fn validate_page(controls: &[Control], manifest: &Manifest) -> Result<(), String> {
+    validate_controls(controls, 0, &mut 256, &mut BTreeSet::new(), Some(manifest))
 }
 
 fn validate_controls<'a>(
@@ -62,9 +129,13 @@ fn validate_controls<'a>(
     depth: usize,
     remaining: &mut usize,
     keys: &mut BTreeSet<&'a str>,
+    page: Option<&Manifest>,
 ) -> Result<(), String> {
-    if depth > 3 || controls.is_empty() || controls.len() > *remaining {
-        return Err("面板最多 64 个控件，可嵌套 3 层非空分组".into());
+    if depth > if page.is_some() { 8 } else { 3 }
+        || controls.is_empty()
+        || controls.len() > *remaining
+    {
+        return Err("控件超限或存在空分组（页面 256 个、8 层，弹窗 64 个、3 层）".into());
     }
     *remaining -= controls.len();
     for control in controls {
@@ -91,11 +162,34 @@ fn validate_controls<'a>(
                     && options.contains(value)
             }
             Control::Button { key, label: name } => token(key) && keys.insert(key) && label(name),
+            Control::Command {
+                command,
+                label: name,
+            } => {
+                label(name)
+                    && page.is_some_and(|m| {
+                        m.contributes.commands.iter().any(|c| {
+                            c.command == *command
+                                && !matches!(
+                                    c.menu,
+                                    Menu::ChatMessage | Menu::Composer | Menu::View
+                                )
+                        })
+                    })
+            }
+            Control::Element {
+                tag,
+                style,
+                controls,
+            } => {
+                validate_controls(controls, depth + 1, remaining, keys, page)?;
+                presentation(tag, style)
+            }
             Control::Section {
                 label: name,
                 controls,
             } => {
-                validate_controls(controls, depth + 1, remaining, keys)?;
+                validate_controls(controls, depth + 1, remaining, keys, page)?;
                 label(name)
             }
         };
@@ -128,7 +222,7 @@ fn verify_fields(
                     return Err("面板选项无效".into());
                 }
             }
-            Control::Section { controls, .. } => {
+            Control::Section { controls, .. } | Control::Element { controls, .. } => {
                 found |= verify_fields(controls, action, values, fields)?
             }
             _ => {}
@@ -165,7 +259,7 @@ impl Rpc {
                     return Err("面板需要 window.webview 权限、标题和顶层按钮".into());
                 }
                 let mut count = 64;
-                validate_controls(controls, 0, &mut count, &mut BTreeSet::new())?;
+                validate_controls(controls, 0, &mut count, &mut BTreeSet::new(), None)?;
             }
         }
         Ok(())
@@ -175,13 +269,21 @@ impl Rpc {
         let Self::View { controls, .. } = self else {
             return Err("请求类型不匹配".into());
         };
-        let mut fields = 0;
-        if !verify_fields(controls, action, values, &mut fields)?
-            || fields != values.len()
-            || values.values().map(String::len).sum::<usize>() > 32 * 1024
-        {
-            return Err("面板操作无效或输入总计超过 32 KiB".into());
-        }
-        Ok(())
+        check_fields(controls, action, values)
     }
+}
+
+pub(super) fn check_fields(
+    controls: &[Control],
+    action: &str,
+    values: &Values,
+) -> Result<(), String> {
+    let mut fields = 0;
+    if !verify_fields(controls, action, values, &mut fields)?
+        || fields != values.len()
+        || values.values().map(String::len).sum::<usize>() > 32 * 1024
+    {
+        return Err("面板操作无效或输入总计超过 32 KiB".into());
+    }
+    Ok(())
 }

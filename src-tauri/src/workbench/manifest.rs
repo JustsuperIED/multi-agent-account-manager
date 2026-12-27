@@ -36,6 +36,8 @@ pub struct Manifest {
 pub enum Permission {
     #[serde(rename = "chat.readSelectedMessage")]
     Selected,
+    #[serde(rename = "chat.readDraft")]
+    Draft,
     #[serde(rename = "chat.readSentMessages")]
     Sent,
     #[serde(rename = "chat.readReceivedMessages")]
@@ -78,6 +80,9 @@ pub enum Menu {
     CommandPalette,
     ChatMessage,
     Sidebar,
+    View,
+    Composer,
+    StatusBar,
     Tool,
 }
 
@@ -185,22 +190,31 @@ impl Manifest {
             if c.menu == Menu::ChatMessage && !self.permissions.contains(&Permission::Selected) {
                 return Err("消息菜单需要 chat.readSelectedMessage 权限".into());
             }
+            if c.menu == Menu::View && !self.permissions.contains(&Permission::Webview) {
+                return Err("工作台页面需要 window.webview 权限".into());
+            }
+            if c.menu == Menu::Composer && !self.permissions.contains(&Permission::Draft) {
+                return Err("输入框菜单需要 chat.readDraft 权限".into());
+            }
             if c.export_to.len() > 32
-                || !c.export_to.is_empty() && c.menu == Menu::ChatMessage
+                || !c.export_to.is_empty()
+                    && matches!(c.menu, Menu::ChatMessage | Menu::Composer | Menu::View)
                 || c.export_to
                     .iter()
                     .any(|id| !extension_id(id) || id == &self.id)
             {
-                return Err("exportTo 需要明确指定其他扩展 ID，消息命令不可导出".into());
+                return Err("exportTo 需要明确指定其他扩展 ID，消息、输入框和页面不可导出".into());
             }
             if let Some(binding) = &c.keybinding {
-                if c.menu == Menu::ChatMessage
+                if matches!(c.menu, Menu::ChatMessage | Menu::Composer)
                     || !bindings.insert(binding)
                     || !binding
                         .strip_prefix("Alt+Shift+")
                         .is_some_and(|s| s.len() == 1 && s.as_bytes()[0].is_ascii_uppercase())
                 {
-                    return Err("快捷键应为 Alt+Shift+大写字母，不可重复或绑定消息菜单".into());
+                    return Err(
+                        "快捷键应为 Alt+Shift+大写字母，不可重复或绑定消息、输入框菜单".into(),
+                    );
                 }
             }
         }

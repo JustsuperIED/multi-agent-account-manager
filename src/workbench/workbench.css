@@ -39,3 +39,12 @@
   flex: none;
 }
 .wb-modal .wb-transfer { max-height: 36vh; unicode-bidi: plaintext; }
+.wb-page { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; padding: 14px; }
+.wb-page header { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; overflow-wrap: anywhere; }
+.wb-page header small { color: var(--text-muted); }
+.wb-page header button { margin-inline-start: auto; }
+.wb-page iframe { width: 100%; flex: 1; border: none; border-radius: 12px; min-height: 0; }
+.wb-modal .wb-page { height: 56vh; min-height: 240px; padding: 0; }
+.wx-rail-icon .lg-dock-app-tile.wb-tile { color: #fff; display: grid; place-items: center; font-size: 16px; font-weight: 650; background: #18665d; }
+.wb-status { display: flex; gap: 4px; max-width: 18vw; overflow-x: auto; scrollbar-width: none; }
+.wb-status button { white-space: nowrap; max-width: 130px; text-overflow: ellipsis; overflow: hidden; flex-shrink: 0; }

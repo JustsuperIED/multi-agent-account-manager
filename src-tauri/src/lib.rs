@@ -4464,9 +4464,14 @@ pub fn run() {
       #[cfg(desktop)]
       let win_state_path = desktop_window_state_path(&app_data_dir);
       std::thread::spawn(move || cleanup_stale_dropped_attachments(cleanup_dir));
+      let workbench_app = app.handle().clone();
       app.manage(workbench::Workbench::new(
         app_data_dir.join("workbench-extensions"),
         agent_plugins::allow_unverified_plugins(),
+        move |change| {
+          use tauri::Emitter;
+          let _ = workbench_app.emit_to("manager", "workbench-ui", change);
+        },
       ));
       let session_mgr = Arc::new(SessionManager::new(app_data_dir));
       app.manage(Arc::clone(&session_mgr));
