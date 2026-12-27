@@ -1,0 +1,21 @@
+{
+  "name": "chat-translator",
+  "private": true,
+  "version": "1.0.0",
+  "main": "src/extension.ts",
+  "diehao": {
+    "schema": "diehao.extension/1",
+    "id": "sample.translator",
+    "name": "消息翻译",
+    "description": "选中一条消息，预览提示词，再选择已登录的协议账号进行翻译。",
+    "permissions": ["chat.readSelectedMessage", "agents.invoke"],
+    "contributes": {
+      "commands": [
+        { "command": "sample.translator.translate", "title": "翻译这条消息", "menu": "chatMessage" }
+      ],
+      "configuration": [
+        { "key": "language", "title": "目标语言", "default": "简体中文" }
+      ]
+    }
+  }
+}

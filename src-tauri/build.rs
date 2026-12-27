@@ -192,6 +192,7 @@ const APP_COMMANDS: &[&str] = &[
   "test_mcp_server",
   "pick_local_attachment_files",
   "stop_group_relay",
+  "extension_workbench",
   "get_agent_plugins_snapshot",
   "fetch_plugin_market_index",
   "install_agent_plugin_from_market",

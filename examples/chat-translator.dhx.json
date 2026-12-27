@@ -1,0 +1,30 @@
+{
+  "manifest": {
+    "schema": "diehao.extension/1",
+    "id": "sample.translator",
+    "name": "消息翻译",
+    "description": "选中一条消息，预览提示词，再选择已登录的协议账号进行翻译。",
+    "permissions": [
+      "chat.readSelectedMessage",
+      "agents.invoke"
+    ],
+    "contributes": {
+      "commands": [
+        {
+          "command": "sample.translator.translate",
+          "title": "翻译这条消息",
+          "menu": "chatMessage"
+        }
+      ],
+      "configuration": [
+        {
+          "key": "language",
+          "title": "目标语言",
+          "default": "简体中文"
+        }
+      ]
+    },
+    "version": "1.0.0"
+  },
+  "code": "\"use strict\";\nObject.defineProperty(exports, \"__esModule\", { value: true });\nexports.activate = activate;\nconst app = require(\"diehao\");\nfunction activate(context) {\n    app.commands.registerCommand(context.extensionId + \".translate\", async ({ text }) => {\n        const language = app.configuration.get(\"language\") || \"简体中文\";\n        const result = await app.agents.invoke({\n            prompt: `将下列内容翻译为${language}，仅返回译文。\\n\\n${text}`\n        });\n        app.window.showPanel(\"翻译结果\", result.text);\n    });\n}\n"
+}

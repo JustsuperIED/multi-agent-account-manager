@@ -267,7 +267,7 @@ impl SessionManager {
     let missing_member_auth = if member_key.provider_id.is_dot() {
       !has_dot_oauth && !crate::protocol_dot::has_dot_auth_cookie(&cookie_header)
     } else {
-      cookie_header.trim().is_empty()
+      (cookie_header.trim().is_empty() && !crate::agent_backend::uses_cookie_free_auth(&member_key.provider_id))
         || (member_key.provider_id.is_xiaodou()
           && crate::protocol_xiaodou::extract_xiaodou_session(&cookie_header).is_none())
     };

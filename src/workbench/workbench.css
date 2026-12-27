@@ -1,0 +1,32 @@
+.wb-modal { overflow-wrap: anywhere; }
+.wb-modal fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  border: 0;
+  padding: 0 2px;
+  margin: 0;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+}
+.wb-modal .plugin-card { flex-shrink: 0; }
+.wb-modal summary { font-size: 12px; color: var(--text-muted); cursor: pointer; }
+.wb-modal .wb-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.wb-modal .wb-controls { border-top: 1px solid var(--border-subtle, #94a3b840); padding-top: 10px; }
+.wb-modal .wb-controls .danger { margin-inline-start: auto; }
+.wb-modal .wb-perms { padding-inline-start: 20px; margin: 4px 0; line-height: 1.7; font-size: 13px; }
+.wb-modal .wb-output, .wb-modal .wb-empty {
+  white-space: pre-wrap;
+  overflow: auto;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.7;
+  padding: 18px;
+  border-radius: 12px;
+  background: rgba(128,140,166,.09);
+}
+.wb-modal .wb-empty { padding: 38px 22px; text-align: center; color: var(--text-muted); }
+.wb-modal .wb-field { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
+.wb-modal .wb-field .modal-input { width: 55%; }
+.wb-modal textarea { min-height: 120px; resize: vertical; }

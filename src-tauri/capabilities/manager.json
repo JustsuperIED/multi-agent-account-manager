@@ -187,6 +187,7 @@
     "allow-test-mcp-server",
     "allow-pick-local-attachment-files",
     "allow-stop-group-relay",
+    "allow-extension-workbench",
     "allow-get-agent-plugins-snapshot",
     "allow-fetch-plugin-market-index",
     "allow-install-agent-plugin-from-market",

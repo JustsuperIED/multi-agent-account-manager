@@ -122,6 +122,10 @@
 
 > 自建实时同步镜像：`ghcr.io/ldjx7/diehao-sync-server:latest`（[`sync-server/`](sync-server)）｜[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/ldjx7/multi-agent-account-manager/tree/main/sync-server-cf)
 
+## 工作台扩展
+
+打开「插件中心 → 工作台扩展」，试用消息统计或导入本地扩展。桌面端按 Ctrl + K 或 ⌘ + K 搜索命令。查看[开发指南](docs/workbench-extensions.md)、[消息统计](examples/message-lab)和[消息翻译](examples/chat-translator)。
+
 ## 本地开发
 
 环境：Node.js 22+、Rust 1.85+、Go 1.25+（移动端 sing-box）、Android SDK/NDK 26+（Android）、macOS + Xcode（iOS）。

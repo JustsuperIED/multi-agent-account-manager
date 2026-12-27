@@ -250,7 +250,7 @@ export function renderPluginsModal(
   return `
     <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
       <div class="modal-card plugins-modal-card">
-        <div class="modal-title">🧩 ${tHtml("Agent 插件系统")}</div>
+        <div class="modal-title">🧩 ${tHtml("插件中心")}</div>
         <div class="modal-desc">${tHtml("通过安装官方精选或社区插件扩展新 AI 平台，内置代理池、账号隔离、群聊与 Pro 画布/网关自动兼容。")}</div>
         <div class="plugins-tabs-bar">
           <button class="lg-topbar-chip ${activeTab === "installed" ? "active" : ""}" data-plugins-tab="installed" type="button">${tHtml("已安装 ({0})", installedList.length)}</button>
@@ -261,6 +261,7 @@ export function renderPluginsModal(
         ${pModal.notice ? `<div class="modal-hint" style="color:#059669">${escapeHtml(pModal.notice)}</div>` : ""}
         ${pModal.error ? `<div id="modal-error-box" class="update-error-box" role="alert">${escapeHtml(tBackend(pModal.error))}</div>` : ""}
         <div class="modal-footer">
+          ${snap?.allowUnverifiedPlugins && !pModal.pendingConfirm ? `<button class="btn" type="button" data-wb-manage ${pModal.busy ? "disabled" : ""}>${tHtml("工作台扩展")}</button>` : ""}
           <button id="modal-cancel-btn" class="btn primary" type="button" ${pModal.busy ? "disabled" : ""}>${tHtml("关闭")}</button>
         </div>
       </div>

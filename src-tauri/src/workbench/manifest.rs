@@ -1,0 +1,221 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::agent_plugins::sandbox::compile_or_get_bytecode;
+
+pub type Data = BTreeMap<String, Value>;
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Package {
+    pub manifest: Manifest,
+    pub code: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Manifest {
+    pub schema: String,
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub permissions: BTreeSet<Permission>,
+    #[serde(default)]
+    pub activation_events: BTreeSet<Event>,
+    pub contributes: Contributions,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+pub enum Permission {
+    #[serde(rename = "chat.readSelectedMessage")]
+    Selected,
+    #[serde(rename = "chat.readSentMessages")]
+    Sent,
+    #[serde(rename = "accounts.readActiveProvider")]
+    Account,
+    #[serde(rename = "agents.invoke")]
+    Invoke,
+    #[serde(rename = "agents.listProviders")]
+    Providers,
+    #[serde(rename = "storage")]
+    Storage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Event {
+    OnStartupFinished,
+    OnDidSendMessage,
+    OnDidChangeActiveAccount,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Contributions {
+    #[serde(default)]
+    pub commands: Vec<Command>,
+    #[serde(default)]
+    pub configuration: Vec<Setting>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Menu {
+    CommandPalette,
+    ChatMessage,
+    Sidebar,
+    Tool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Command {
+    pub command: String,
+    pub title: String,
+    pub menu: Menu,
+    #[serde(default)]
+    pub keybinding: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Setting {
+    pub key: String,
+    pub title: String,
+    pub default: Value,
+}
+
+fn token(s: &str) -> bool {
+    (1..=48).contains(&s.len())
+        && s.as_bytes()[0].is_ascii_lowercase()
+        && s.bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+}
+
+fn label(s: &str) -> bool {
+    !s.trim().is_empty() && s.chars().count() <= 60 && !s.chars().any(char::is_control)
+}
+
+impl Setting {
+    pub fn accepts(&self, value: &Value) -> bool {
+        match &self.default {
+            Value::String(_) => value.as_str().is_some_and(|s| s.len() <= 1024),
+            Value::Bool(_) => value.is_boolean(),
+            Value::Number(_) => value.as_i64().is_some_and(|n| i32::try_from(n).is_ok()),
+            _ => false,
+        }
+    }
+}
+
+impl Manifest {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.schema != "diehao.extension/1"
+            || !self
+                .id
+                .split_once('.')
+                .is_some_and(|(a, b)| token(a) && token(b) && a != "official")
+            || !label(&self.name)
+            || self.description.len() > 1024
+            || self.version.split('.').count() != 3
+            || !self
+                .version
+                .split('.')
+                .all(|v| v.parse::<u32>().is_ok_and(|n| n.to_string() == v))
+        {
+            return Err("扩展格式错误，请检查 schema、作者.名称、版本及描述".into());
+        }
+        if self.activation_events.contains(&Event::OnDidSendMessage)
+            && !self.permissions.contains(&Permission::Sent)
+            || self
+                .activation_events
+                .contains(&Event::OnDidChangeActiveAccount)
+                && !self.permissions.contains(&Permission::Account)
+        {
+            return Err("扩展没有声明事件所需的权限".into());
+        }
+        let contributions = &self.contributes;
+        if contributions.commands.len() > 32
+            || contributions.configuration.len() > 16
+            || contributions.commands.is_empty() && self.activation_events.is_empty()
+        {
+            return Err("需要声明命令或激活事件，最多 32 个命令和 16 项设置".into());
+        }
+        let mut keys = BTreeSet::new();
+        let mut bindings = BTreeSet::new();
+        for c in &contributions.commands {
+            if !c
+                .command
+                .strip_prefix(&format!("{}.", self.id))
+                .is_some_and(token)
+                || !keys.insert(&c.command)
+                || !label(&c.title)
+            {
+                return Err(format!("命令无效或重复，命令 ID 应为 {}.小写名称", self.id));
+            }
+            if c.menu == Menu::ChatMessage && !self.permissions.contains(&Permission::Selected) {
+                return Err("消息菜单需要 chat.readSelectedMessage 权限".into());
+            }
+            if let Some(binding) = &c.keybinding {
+                if c.menu == Menu::ChatMessage
+                    || !bindings.insert(binding)
+                    || !binding
+                        .strip_prefix("Alt+Shift+")
+                        .is_some_and(|s| s.len() == 1 && s.as_bytes()[0].is_ascii_uppercase())
+                {
+                    return Err("快捷键应为 Alt+Shift+大写字母，不可重复或绑定消息菜单".into());
+                }
+            }
+        }
+        for field in &contributions.configuration {
+            if !token(&field.key)
+                || !keys.insert(&field.key)
+                || !label(&field.title)
+                || !field.accepts(&field.default)
+            {
+                return Err("配置项无效或重复".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn settings(&self, values: &Data) -> Result<Data, String> {
+        let mut result = Data::new();
+        for field in &self.contributes.configuration {
+            let value = values.get(&field.key).unwrap_or(&field.default);
+            if !field.accepts(value) {
+                return Err(format!("配置项 {} 格式错误", field.key));
+            }
+            result.insert(field.key.clone(), value.clone());
+        }
+        if values.keys().any(|k| !result.contains_key(k)) {
+            return Err("未知配置项".into());
+        }
+        Ok(result)
+    }
+}
+
+impl Package {
+    pub fn parse(raw: &str) -> Result<(Self, String), String> {
+        if raw.len() > 256 * 1024 {
+            return Err("扩展包超过 256 KiB".into());
+        }
+        let pkg: Self = serde_json::from_str(raw).map_err(|e| format!("扩展包格式错误：{e}"))?;
+        pkg.manifest.validate()?;
+        // Preflight compiles only. Never run top-level extension code before consent.
+        compile_or_get_bytecode(&pkg.script())?;
+        Ok((pkg, format!("{:x}", Sha256::digest(raw.as_bytes()))))
+    }
+
+    pub fn script(&self) -> String {
+        format!(
+            "{}\n(function(require, module, exports) {{\n{}\n}});",
+            include_str!("bootstrap.js"),
+            self.code
+        )
+    }
+}

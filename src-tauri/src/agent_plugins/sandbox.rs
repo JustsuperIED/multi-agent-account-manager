@@ -363,7 +363,7 @@ fn configure_runtime_limits(rt: &Runtime, deadline_epoch_ms: Arc<AtomicU64>) {
   })));
 }
 
-fn compile_or_get_bytecode(script: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn compile_or_get_bytecode(script: &str) -> Result<Vec<u8>, String> {
   if script.len() > MAX_CODEC_SCRIPT_BYTES {
     return Err(format!(
       "protocol.js 大小超过 {}KB 上限",
@@ -442,14 +442,14 @@ fn compile_or_get_bytecode(script: &str) -> Result<Vec<u8>, String> {
   Ok(bytecode)
 }
 
-struct SandboxRuntime {
+pub(crate) struct SandboxRuntime {
   _rt: Runtime,
   ctx: Context,
   deadline_epoch_ms: Arc<AtomicU64>,
 }
 
 impl SandboxRuntime {
-  fn new(script: &str) -> Result<Self, String> {
+  pub(crate) fn new(script: &str) -> Result<Self, String> {
     let bytecode = compile_or_get_bytecode(script)?;
     let rt = Runtime::new().map_err(|e| format!("初始化协议沙箱运行时失败: {e}"))?;
     let deadline_epoch_ms = Arc::new(AtomicU64::new(0));
@@ -513,6 +513,16 @@ impl SandboxRuntime {
   }
 
   fn call_hook(&self, hook_name: &str, args: &[JsonValue]) -> Result<Option<JsonValue>, String> {
+    self.call(hook_name, args, false)
+  }
+
+  // Only workbench extensions may return promises. DAP hooks stay synchronous.
+  pub(crate) fn dispatch_extension(&self, input: JsonValue) -> Result<JsonValue, String> {
+    self.call("__dispatchExtension", &[input], true)?
+      .ok_or_else(|| "扩展未返回执行结果".to_string())
+  }
+
+  fn call(&self, hook_name: &str, args: &[JsonValue], extension: bool) -> Result<Option<JsonValue>, String> {
     self.with_deadline(hook_name, |ctx| {
       let Some(func) = find_hook_callable(&ctx, hook_name)? else {
         return Ok(None);
@@ -533,6 +543,14 @@ impl SandboxRuntime {
         Err(rquickjs::Error::Exception) => return Err(format_qjs_error(&ctx, hook_name)),
         Err(e) => return Err(format!("协议沙箱 {hook_name} 执行失败: {e}")),
       };
+      let res = if extension {
+        let promise = res.as_promise().ok_or_else(|| "扩展调度器返回值无效".to_string())?;
+        // No ambient event loop or I/O. Only settle the current turn's microtasks.
+        ctx.drain_jobs().map_err(|_| "扩展异步任务失败".to_string())?;
+        promise.result::<Value>()
+          .ok_or_else(|| "扩展 Promise 未完成".to_string())?
+          .map_err(|_| format_qjs_error(&ctx, hook_name))?
+      } else { res };
       if res.is_undefined() || res.is_null() {
         return Ok(None);
       }
@@ -544,6 +562,9 @@ impl SandboxRuntime {
         Err(rquickjs::Error::Exception) => return Err(format_qjs_error(&ctx, hook_name)),
         Err(e) => return Err(format!("{hook_name} 返回值无法转为 JSON: {e}")),
       };
+      if extension && json_str.len() > 128 * 1024 {
+        return Err("扩展返回值超过 128 KiB".to_string());
+      }
       let parsed: JsonValue = serde_json::from_str(&json_str)
         .map_err(|e| format!("{hook_name} 返回 JSON 解析失败: {e}"))?;
       Ok(Some(parsed))

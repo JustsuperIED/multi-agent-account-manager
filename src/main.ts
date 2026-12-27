@@ -52,6 +52,10 @@ if (typeof window !== "undefined") {
 }
 import "./styles.css";
 import {
+  WorkbenchView, startWorkbench, observeAccount, paletteItems, boundCommand,
+  messageButton, selectedMessage, sidebarButton,
+} from "./workbench";
+import {
   mountPluginFpView,
   navigatePluginFpView,
   reloadPluginFpView,
@@ -963,6 +967,7 @@ type ModalMode =
     }
   | { kind: "update" }
   | { kind: "thanks"; loading: boolean; data: SpecialThanksInfo | null; error?: string }
+  | { kind: "workbench"; view: WorkbenchView }
   | PluginsModalState
   | {
       kind: "sponsors";
@@ -4940,6 +4945,17 @@ async function openSpecialThanksModal(force = false): Promise<void> {
   }
 }
 
+async function openWorkbench(source: "manage" | "run" | "message" | "sidebar", value = "") {
+  const page = source === "message" ? { kind: "message" as const, text: value }
+    : source === "sidebar" ? { kind: "sidebar" as const } : undefined;
+  const view: WorkbenchView = new WorkbenchView(() => {
+    if (modal.kind === "workbench" && modal.view === view) rerenderPreservingScroll();
+  }, page);
+  await setModal({ kind: "workbench", view });
+  if (source === "run") await view.execute(value);
+  if (source === "manage") await view.refresh();
+}
+
 async function openPluginsModal(initialTab: "installed" | "market" | "import" = "installed", forceMarket = false): Promise<void> {
   await setModal({
     kind: "plugins",
@@ -4958,17 +4974,21 @@ async function openPluginsModal(initialTab: "installed" | "market" | "import" = 
   });
   try {
     const plgSnap = await getAgentPluginsSnapshot();
+    const session = modal.kind === "plugins" ? modal : null;
+    if (session) {
+      session.snapshot = plgSnap;
+      rerenderPreservingScroll();
+    }
     let mkt: PluginMarketIndexSnapshot | null = null;
     try {
       mkt = await fetchPluginMarketIndex(null, forceMarket);
     } catch {
       mkt = null;
     }
-    if (modal.kind === "plugins") {
-      modal.snapshot = plgSnap;
-      modal.market = mkt;
-      modal.loading = false;
-      rerenderPreservingScroll();
+    if (session) {
+      session.market = mkt;
+      session.loading = false;
+      if (modal === session) rerenderPreservingScroll();
     }
   } catch (err) {
     if (modal.kind === "plugins") {
@@ -7173,6 +7193,7 @@ function renderDesktopLeftRail(state: ManagerSnapshot): string {
             ${ICON_BRAIN}
           </span>
         </button>
+        ${sidebarButton()}
         <button id="rail-plugins-btn" class="wx-rail-util-btn ${modal.kind === "plugins" ? "active" : ""}" title="${tHtml("Agent 插件中心")}" type="button">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4"/><path d="M12 18v4"/><path d="M4.93 4.93l2.83 2.83"/><path d="M16.24 16.24l2.83 2.83"/><path d="M2 12h4"/><path d="M18 12h4"/><path d="M4.93 19.07l2.83-2.83"/><path d="M16.24 7.76l2.83-2.83"/></svg>
         </button>
@@ -11061,8 +11082,9 @@ async function setModal(
     resetTurnstileSlot("welfare_email");
   }
   if (!opts?.preserveReturnStack) {
-    const isParentModal = modal.kind === "cue-auth" || modal.kind === "notes-mobile";
+    const isParentModal = modal.kind === "cue-auth" || modal.kind === "notes-mobile" || modal.kind === "plugins";
     const isChildModal =
+      next.kind === "workbench" ||
       next.kind === "media-preview" ||
       next.kind === "note-picker" ||
       next.kind === "note-editor";
@@ -11100,6 +11122,7 @@ async function setModal(
   const isDesktopEnv = Boolean(snapshot && !isMobilePlatform(snapshot.platform));
   imeComposing = false;
   pendingRenderAfterComposition = false;
+  if (modal.kind === "workbench") modal.view.close();
   modal = next;
   const targetOverlay = isDesktopEnv ? computeDesktopOverlayShouldHide() : isActive;
   const overlayChanged = wasActive !== isActive || lastSyncedDesktopOverlayActive !== targetOverlay;
@@ -11470,6 +11493,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
   if (modal.kind === "update") {
     return renderUpdateModal();
   }
+  if (modal.kind === "workbench") return modal.view.render(modalOverlayClass(), state);
   if (modal.kind === "plugins") {
     return renderPluginsModal(modal, state.platform, {
       t,
@@ -16160,6 +16184,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
       { label: t("切换浅色 / 深色主题"), tag: t("主题"), action: "cycle-theme" },
       { label: t("打开 GitHub 开源仓库"), tag: "GitHub", action: "open-github" },
     ];
+    items.push(...paletteItems(q));
     for (const qc of quickCmds) {
       if (!q || qc.label.toLowerCase().includes(q)) {
         items.push(qc);
@@ -18458,7 +18483,7 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
                         ${userMediaHtml}
                         ${msg.content.trim() ? `<div class="group-msg-text md-rendered">${renderMessageTextWithMentions(msg.content, [])}</div>` : ""}
                       </div>
-                      ${msg.content.trim() || userMedia.length > 0 ? `<div class="chat-msg-actions user">${msg.content.trim() ? `<button class="mini-link-btn" data-copy-direct-msg-id="${escapeHtml(msg.id)}" type="button">${tHtml("复制")}</button><button class="mini-link-btn" data-save-note-direct-id="${escapeHtml(msg.id)}" type="button">${tHtml("存笔记")}</button>` : ""}<button class="mini-link-btn" data-resend-direct-msg-id="${escapeHtml(msg.id)}" type="button" ${cueDirectSending ? "disabled" : ""}>${tHtml("重发")}</button></div>` : ""}
+                      ${msg.content.trim() || userMedia.length > 0 ? `<div class="chat-msg-actions user">${msg.content.trim() ? `<button class="mini-link-btn" data-copy-direct-msg-id="${escapeHtml(msg.id)}" type="button">${tHtml("复制")}</button><button class="mini-link-btn" data-save-note-direct-id="${escapeHtml(msg.id)}" type="button">${tHtml("存笔记")}</button>${messageButton(msg.id, cfg.uuid, cfg.providerId)}` : ""}<button class="mini-link-btn" data-resend-direct-msg-id="${escapeHtml(msg.id)}" type="button" ${cueDirectSending ? "disabled" : ""}>${tHtml("重发")}</button></div>` : ""}
                     </div>
                     ${renderUserAvatarHtml()}
                   </div>
@@ -18530,7 +18555,7 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
                 ? `<button class="mini-link-btn" data-direct-cancel-msg-id="${escapeHtml(msg.id)}" type="button">${tHtml("停止")}</button>`
                 : "";
               const copyBtnHtml = !isInFlight && msg.content.trim()
-                ? `<button class="mini-link-btn" data-copy-direct-msg-id="${escapeHtml(msg.id)}" type="button">${tHtml("复制")}</button><button class="mini-link-btn" data-save-note-direct-id="${escapeHtml(msg.id)}" type="button">${tHtml("存笔记")}</button>`
+                ? `<button class="mini-link-btn" data-copy-direct-msg-id="${escapeHtml(msg.id)}" type="button">${tHtml("复制")}</button><button class="mini-link-btn" data-save-note-direct-id="${escapeHtml(msg.id)}" type="button">${tHtml("存笔记")}</button>${messageButton(msg.id, cfg.uuid, cfg.providerId)}`
                 : "";
               const metaParts = [
                 !isMobile ? `<span class="group-msg-name">${escapeHtml(cfg.displayName)}</span>` : "",
@@ -20577,7 +20602,7 @@ function renderGroupMessagesHtml(
                         <button class="group-pin-icon-btn" data-resend-group-msg-id="${escapeHtml(msg.id)}" data-tooltip="${tHtml("重发消息")}" aria-label="${tHtml("重发消息")}" type="button" ${groupSending ? "disabled" : ""}>${ICON_REFRESH}</button>
                         ${quoteUserBtnHtml}
                         <button class="group-pin-icon-btn" data-copy-group-msg-id="${escapeHtml(msg.id)}" data-tooltip="${tHtml("复制消息")}" aria-label="${tHtml("复制消息")}" type="button">${ICON_COPY}</button>
-                        <button class="group-pin-icon-btn" data-save-note-group-id="${escapeHtml(msg.id)}" data-tooltip="${tHtml("存到笔记本")}" aria-label="${tHtml("存到笔记本")}" type="button">${ICON_NOTEBOOK_SM}</button>
+                        <button class="group-pin-icon-btn" data-save-note-group-id="${escapeHtml(msg.id)}" data-tooltip="${tHtml("存到笔记本")}" aria-label="${tHtml("存到笔记本")}" type="button">${ICON_NOTEBOOK_SM}</button>${messageButton(msg.id, activeGroup.id)}
                         <button class="group-pin-icon-btn" data-pin-msg-id="${escapeHtml(msg.id)}" data-tooltip="${tHtml("沉淀到共享上下文")}" aria-label="${tHtml("沉淀到共享上下文")}" type="button">${ICON_PIN}</button>
                       </div>
                     </div>
@@ -20680,7 +20705,7 @@ function renderGroupMessagesHtml(
                 ? `<button class="group-pin-icon-btn" data-quote-group-msg-id="${escapeHtml(msg.id)}" data-tooltip="${tHtml("引用回复")}" aria-label="${tHtml("引用回复")}" type="button">${ICON_QUOTE}</button>`
                 : "";
             const copyBtnHtml = msg.content.trim()
-              ? `${quoteBtnHtml}<button class="group-pin-icon-btn" data-copy-group-msg-id="${escapeHtml(msg.id)}" data-tooltip="${tHtml("复制消息")}" aria-label="${tHtml("复制消息")}" type="button">${ICON_COPY}</button><button class="group-pin-icon-btn" data-save-note-group-id="${escapeHtml(msg.id)}" data-tooltip="${tHtml("存到笔记本")}" aria-label="${tHtml("存到笔记本")}" type="button">${ICON_NOTEBOOK_SM}</button>`
+              ? `${quoteBtnHtml}<button class="group-pin-icon-btn" data-copy-group-msg-id="${escapeHtml(msg.id)}" data-tooltip="${tHtml("复制消息")}" aria-label="${tHtml("复制消息")}" type="button">${ICON_COPY}</button><button class="group-pin-icon-btn" data-save-note-group-id="${escapeHtml(msg.id)}" data-tooltip="${tHtml("存到笔记本")}" aria-label="${tHtml("存到笔记本")}" type="button">${ICON_NOTEBOOK_SM}</button>${messageButton(msg.id, activeGroup.id)}`
               : quoteBtnHtml;
             const pinHoverAction =
               syncBtnHtml || pinBtnHtml || copyBtnHtml
@@ -23952,6 +23977,9 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     void openSpecialThanksModal(false);
   });
 
+  if (modal.kind === "workbench") modal.view.bind();
+  document.querySelector("[data-wb-manage]")?.addEventListener("click", () => void openWorkbench("manage"));
+  document.querySelector("[data-wb-sidebar]")?.addEventListener("click", () => void openWorkbench("sidebar"));
   bindPluginsModalEvents({
     getModal: () => (modal.kind === "plugins" ? modal : null),
     isModalClosed: () => modal.kind === "none",
@@ -35368,7 +35396,11 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const act = btn.dataset.cmdAction;
       const payload = btn.dataset.cmdPayload || "";
       await setModal({ kind: "none" });
-      if (act === "open-account") {
+      if (act === "workbench-run") {
+        await openWorkbench("run", payload);
+      } else if (act === "workbench") {
+        await openWorkbench("manage");
+      } else if (act === "open-account") {
         await openAccountModal();
       } else if (act === "switch-account") {
         const [pid, uuid] = payload.split("::");
@@ -35895,6 +35927,7 @@ async function bootstrap(): Promise<void> {
         pendingRenderAfterComposition = false;
       }
     }
+    observeAccount(nextSnapshot.activeAccount);
     if (shouldDeferStateChangedWhileModalOpen(prevSnapshot, nextSnapshot)) {
       if (acceptSnapshot(nextSnapshot)) {
         syncViewModeFromSnapshot(snapshot!);
@@ -36346,6 +36379,14 @@ async function bootstrap(): Promise<void> {
   });
 
   window.addEventListener("keydown", async (ev) => {
+    if (snapshot && !isMobilePlatform(snapshot.platform) && modal.kind === "none") {
+      const command = boundCommand(ev);
+      if (command) {
+        ev.preventDefault();
+        await openWorkbench("run", command);
+        return;
+      }
+    }
     if (ev.key === "Escape" && modal.kind === "none" && chatMultiSelectMode && !chatMultiSelectDeleting) {
       ev.preventDefault();
       exitChatMultiSelectMode();
@@ -36515,6 +36556,15 @@ async function bootstrap(): Promise<void> {
     renderFatalBootstrapError(error);
     return;
   }
+  void startWorkbench(snapshot.activeAccount).then(changed => {
+    if (changed && modal.kind === "none") rerenderPreservingScroll();
+  }).catch(() => { /* Local extensions are unavailable on restricted builds. */ });
+  document.addEventListener("click", ev => {
+    const button = ev.target instanceof Element ? ev.target.closest<HTMLElement>("[data-wb-message]") : null;
+    if (!button || !snapshot) return;
+    const message = selectedMessage(button, snapshot);
+    if (message) void openWorkbench("message", message);
+  });
   document.documentElement.dataset.platform = snapshot.platform;
   syncAndroidDocumentZoom(clampUiZoomPercent(snapshot.settings.uiZoomPercent));
   applyTheme();

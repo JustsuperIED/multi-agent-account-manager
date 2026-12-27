@@ -122,6 +122,10 @@ Download from [GitHub Releases](https://github.com/ldjx7/multi-agent-account-man
 
 > Self-hosted sync server: `ghcr.io/ldjx7/diehao-sync-server:latest` ([`sync-server/`](sync-server)) | [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/ldjx7/multi-agent-account-manager/tree/main/sync-server-cf)
 
+## Workbench extensions
+
+Open **Plugin center → Workbench extensions** to try the message statistics sample or import a local extension. Press Ctrl + K or ⌘ + K on desktop to find commands. See the [development guide (Chinese)](docs/workbench-extensions.md), [TypeScript definitions](extension-sdk/index.d.ts), and [examples](examples).
+
 ## Local Development
 
 Requirements: Node.js 22+, Rust 1.85+, Go 1.25+ (mobile sing-box), Android SDK/NDK 26+, macOS + Xcode (iOS).

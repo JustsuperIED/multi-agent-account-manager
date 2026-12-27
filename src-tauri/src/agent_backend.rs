@@ -489,3 +489,15 @@ pub fn requires_fingerprint_browser(provider_id: &ProviderId) -> bool {
 pub fn supports_binary_uploads(provider_id: &ProviderId) -> bool {
   backend_capabilities(provider_id).upload
 }
+
+/// Only active protocol plugins with explicit non-cookie authentication can
+/// skip reading the WebView's cookie jar. The backend still validates its key.
+pub fn uses_cookie_free_auth(provider_id: &ProviderId) -> bool {
+  if !is_plugin_protocol_capable(provider_id) {
+    return false;
+  }
+  crate::providers::resolve_provider(provider_id).is_some_and(|spec| {
+    spec.info.plugin_mode.as_deref() == Some("local_bridge")
+      || matches!(spec.info.plugin_auth_type.as_deref(), Some("api_key" | "none"))
+  })
+}

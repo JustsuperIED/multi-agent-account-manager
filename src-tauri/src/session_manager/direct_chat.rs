@@ -191,7 +191,7 @@ impl SessionManager {
     let has_dot_auth = target_key.provider_id.is_dot()
       && (crate::protocol_dot::has_oauth_credentials(&dot_profile_dir)
         || crate::protocol_dot::has_dot_auth_cookie(&cookie_header));
-    if cookie_header.trim().is_empty() && !has_dot_auth {
+    if cookie_header.trim().is_empty() && !has_dot_auth && !crate::agent_backend::uses_cookie_free_auth(&target_key.provider_id) {
       return crate::protocol_client::ProtocolOutcome::NeedsAuth(
         "未检测到该账号的有效登录状态，请先完成登录".to_string(),
       );
@@ -329,11 +329,70 @@ impl SessionManager {
         && acc.lightweight_chat)
   }
 
+  /// A single reviewed text turn. No chat history, tool execution, automatic
+  /// approval, or webview fallback is exposed to workbench extensions.
+  pub(crate) async fn run_extension_turn(
+    &self,
+    app: &AppHandle,
+    provider: &str,
+    uuid: &str,
+    prompt: &str,
+  ) -> Result<String, String> {
+    use crate::agent_backend::{resolve_backend, BackendSendRequest};
+    use crate::protocol_client::ProtocolOutcome;
+
+    let key = AccountKey {
+      provider_id: ProviderId::parse(provider).ok_or("无效服务标识")?,
+      uuid: normalize_uuid(uuid).ok_or("无效账号标识")?,
+    };
+    let _guard = self.acquire_account_protocol_channel(&key).await;
+    let backend = resolve_backend(&key.provider_id)
+      .filter(|b| b.capabilities().protocol)
+      .ok_or("该账号不支持协议调用")?;
+    let (dir, proxy, timezone) = {
+      let locked = self.inner.lock().await;
+      let acc = locked.store.accounts.iter().find(|a| {
+        a.provider_id == key.provider_id && a.uuid == key.uuid && a.auth_state == AuthState::Authenticated
+      }).ok_or("未找到已登录的账号")?;
+      let timezone = acc.timezone.clone().or_else(|| {
+        let pid = acc.proxy_pool_id.as_deref()?;
+        locked.store.proxy_pools.iter().find(|p| p.id == pid)?.timezone.clone()
+      });
+      (locked.app_data_dir.clone(), Self::resolve_account_effective_proxy(&locked.store, acc)?, timezone)
+    };
+    let profile = dir.join("profiles").join(&key.uuid);
+    let cookie_header = if key.provider_id.is_dot() && crate::protocol_dot::has_oauth_credentials(&profile) {
+      String::new()
+    } else {
+      self.read_protocol_cookie_header_for_key(app, &key).await?
+    };
+    let reply = backend.send(BackendSendRequest {
+      app_data_dir: &dir,
+      account_uuid: &key.uuid,
+      proxy_url: proxy.as_ref(),
+      timezone: timezone.as_deref(),
+      cookie_header: &cookie_header,
+      prompt,
+      attachments: &[],
+      thread_id: None,
+      dot_profile_dir: Some(&profile),
+      progress_tx: None,
+    }).await;
+    match reply {
+      ProtocolOutcome::Ok(reply) => Ok(reply.text),
+      ProtocolOutcome::NeedsAuth(reason) | ProtocolOutcome::FallbackWebView(reason) => Err(reason),
+      ProtocolOutcome::NeedsApproval { .. } => Err("扩展调用不允许继续执行需要审批的操作".into()),
+    }
+  }
+
   pub(crate) async fn read_protocol_cookie_header_for_key(
     &self,
     app: &AppHandle,
     key: &AccountKey,
   ) -> Result<String, String> {
+    if crate::agent_backend::uses_cookie_free_auth(&key.provider_id) {
+      return Ok(String::new());
+    }
     if key.provider_id.is_cue() {
       return self.read_cue_cookie_header_for_key(app, key).await;
     }
@@ -996,6 +1055,7 @@ impl SessionManager {
       }
     };
     if cookie_header.trim().is_empty()
+      && !crate::agent_backend::uses_cookie_free_auth(&key.provider_id)
       && (was_authenticated || now_ms().saturating_sub(auth_updated_at_ms) <= 120_000)
     {
       let allow_dot_oauth =
@@ -1865,6 +1925,7 @@ impl SessionManager {
       && !provider_id.is_xiaodou()
       && !provider_id.is_dot()
       && !provider_id.is_external()
+      && !crate::agent_backend::is_plugin_protocol_capable(&provider_id)
     {
       return Err("该服务暂不支持原生协议单聊".to_string());
     }
@@ -2525,7 +2586,7 @@ impl SessionManager {
     let has_dot_auth = target_key.provider_id.is_dot()
       && (crate::protocol_dot::has_oauth_credentials(&dot_profile_dir)
         || crate::protocol_dot::has_dot_auth_cookie(&cookie_header));
-    if cookie_header.trim().is_empty() && !has_dot_auth {
+    if cookie_header.trim().is_empty() && !has_dot_auth && !crate::agent_backend::uses_cookie_free_auth(&target_key.provider_id) {
       return DirectOutcomeData::Protocol {
         target_key: target_key.clone(),
         proxy_url,
@@ -3278,7 +3339,7 @@ impl SessionManager {
       let missing_auth = if key.provider_id.is_dot() {
         !has_dot_auth
       } else {
-        cookie_header.trim().is_empty()
+        (cookie_header.trim().is_empty() && !crate::agent_backend::uses_cookie_free_auth(&key.provider_id))
           || (key.provider_id.is_cue()
             && crate::protocol_cue::extract_cue_token(&cookie_header).is_none())
           || (key.provider_id.is_xiaodou()
@@ -4019,6 +4080,7 @@ impl SessionManager {
       && !provider_id.is_xiaodou()
       && !provider_id.is_dot()
       && !provider_id.is_external()
+      && !crate::agent_backend::is_plugin_protocol_capable(&provider_id)
     {
       return Err("该服务暂不支持原生协议单聊".to_string());
     }

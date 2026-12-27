@@ -1,6 +1,7 @@
 #[cfg(desktop)]
 mod browser_bridge;
 mod agent_backend;
+mod workbench;
 mod agent_plugins;
 mod desktop_tools;
 mod doc_extract;
@@ -581,9 +582,11 @@ async fn send_direct_message(
   if webview.label() != "manager" {
     return Err("仅账号管理页可以发送单聊消息".to_string());
   }
-  mgr
+  let result = mgr
     .send_direct_message(&app, &provider_id, &uuid, &content, attachments)
-    .await
+    .await?;
+  app.state::<workbench::Workbench>().sent("direct", &content);
+  Ok(result)
 }
 
 #[tauri::command]
@@ -3090,9 +3093,11 @@ async fn send_group_message(
   if webview.label() != "manager" {
     return Err("仅账号管理页可以发送群聊消息".to_string());
   }
-  mgr
-    .send_group_message(&app, group_id, content, target_members, auto_channels, attachments, reply_to_id, template_id)
-    .await
+  let result = mgr
+    .send_group_message(&app, group_id, content.clone(), target_members, auto_channels, attachments, reply_to_id, template_id)
+    .await?;
+  app.state::<workbench::Workbench>().sent("group", &content);
+  Ok(result)
 }
 
 #[tauri::command]
@@ -3766,6 +3771,34 @@ async fn get_special_thanks(force: Option<bool>) -> Result<updater::SpecialThank
 }
 
 #[tauri::command]
+async fn extension_workbench(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  host: State<'_, workbench::Workbench>,
+  webview: tauri::Webview,
+  request: workbench::Request,
+) -> Result<serde_json::Value, String> {
+  if webview.label() != "manager" {
+    return Err("仅管理页可以操作工作台扩展".to_string());
+  }
+  if let workbench::Request::Approve { id, token, provider, uuid } = request {
+    // Only the manager can approve, and the prompt comes from the exact suspended command.
+    let prompt = host.request(workbench::Request::Take { id: id.clone(), token: token.clone() }).await?;
+    let turn = mgr.run_extension_turn(&app, &provider, &uuid, prompt.as_str().ok_or("缺少提示词")?);
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(180), turn)
+      .await.unwrap_or_else(|_| Err("Agent 请求超时".to_string()));
+    return match outcome {
+      Ok(text) => host.request(workbench::Request::Resume { id, token, text }).await,
+      Err(error) => {
+        let _ = host.request(workbench::Request::Cancel { id, token }).await;
+        Err(error)
+      }
+    };
+  }
+  host.request(request).await
+}
+
+#[tauri::command]
 async fn get_agent_plugins_snapshot(
   app: AppHandle,
   mgr: State<'_, Arc<SessionManager>>,
@@ -4427,6 +4460,10 @@ pub fn run() {
       #[cfg(desktop)]
       let win_state_path = desktop_window_state_path(&app_data_dir);
       std::thread::spawn(move || cleanup_stale_dropped_attachments(cleanup_dir));
+      app.manage(workbench::Workbench::new(
+        app_data_dir.join("workbench-extensions"),
+        agent_plugins::allow_unverified_plugins(),
+      ));
       let session_mgr = Arc::new(SessionManager::new(app_data_dir));
       app.manage(Arc::clone(&session_mgr));
 
@@ -5076,6 +5113,7 @@ pub fn run() {
       build_diagnostic_preview,
       export_diagnostic_bundle,
       submit_diagnostic_report,
+      extension_workbench,
       get_agent_plugins_snapshot,
       pick_agent_plugin_package,
       pick_agent_plugin_directory,
@@ -5106,6 +5144,7 @@ pub fn run() {
         if let Some(mgr) = app_handle.try_state::<Arc<SessionManager>>() {
           mgr.shutdown_local_services();
         }
+        app_handle.state::<workbench::Workbench>().shutdown();
         extensions::on_app_exit();
         singbox_sidecar::shutdown_all();
       }
