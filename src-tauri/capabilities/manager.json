@@ -188,7 +188,6 @@
     "allow-pick-local-attachment-files",
     "allow-stop-group-relay",
     "allow-extension-workbench",
-    "allow-code-workbench-request",
     "allow-get-agent-plugins-snapshot",
     "allow-fetch-plugin-market-index",
     "allow-install-agent-plugin-from-market",

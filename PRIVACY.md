@@ -24,9 +24,6 @@
 | 手动诊断日志上报 | 官方版 `${DIEHAO_SERVER_URL}/v1/diagnostics/report` | 临时 ID、版本、平台、用户选填简述、自动脱敏后的运行日志 | **仅用户手动点击**「一键上报日志」时 | 不点击即永不发送；支持先预览或仅导出本地文件 | 上传前自动剥离 Cookie、Token、密钥、邮箱、手机号与本机用户名 |
 | 公告与赞助商 | 官方版 `${DIEHAO_SERVER_URL}/v1/announcements/latest`、`/v1/sponsors/latest` | 无个人数据（仅常规 HTTP 请求） | 官方版启动及定时拉取 | 可在设置中隐藏赞助商展示；社区版无此请求 | 仅下发公共配置 |
 | 应用更新 / 前端热更新 / 站点适配 | GitHub Releases (`latest.json`)；官方版另有 `${DIEHAO_SERVER_URL}/v1/releases/latest` 等 | 无账号 Cookie 或对话数据 | 检查更新时 | 社区版仅查询公开 GitHub Releases | 产物附带 SHA-256 校验，热更新与适配器经 Ed25519 签名校验 |
-| 可选的 Code 工作台 | GitHub VSCodium Releases、Open VSX、扩展自身连接的服务 | 下载请求、市场搜索、扩展标识等，第三方扩展自行决定其网络行为 | 用户主动安装运行包或启动工作台后 | 关闭工作台，停用或卸载扩展 | 运行包校验 SHA-256。Node 扩展有本机用户权限，可读写本地文件并联网 |
-
-叠号仅将用户主动选择的消息正文交给 Code 工作台。编辑器、已安装的扩展和工作区备份均可能读取或保存这些文本。不要分享凭据或敏感会话。详见[运行环境和安全边界](docs/code-workbench.md#运行环境和安全边界)。
 
 ## 三、如何自行核验
 

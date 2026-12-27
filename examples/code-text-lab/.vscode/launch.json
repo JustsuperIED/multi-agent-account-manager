@@ -1,9 +1,0 @@
-{
-  "version": "0.2.0",
-  "configurations": [{
-    "name": "调试 Text Lab",
-    "type": "extensionHost",
-    "request": "launch",
-    "args": ["--extensionDevelopmentPath=${workspaceFolder}"]
-  }]
-}

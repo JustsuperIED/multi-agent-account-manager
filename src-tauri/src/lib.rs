@@ -2,8 +2,6 @@
 mod browser_bridge;
 mod agent_backend;
 mod workbench;
-#[cfg(desktop)]
-mod code_workbench;
 mod agent_plugins;
 mod desktop_tools;
 mod doc_extract;
@@ -3773,24 +3771,6 @@ async fn get_special_thanks(force: Option<bool>) -> Result<updater::SpecialThank
 }
 
 #[tauri::command]
-async fn code_workbench_request(
-  app: AppHandle,
-  webview: tauri::Webview,
-  request: serde_json::Value,
-) -> Result<serde_json::Value, String> {
-  if webview.label() != "manager" || !agent_plugins::allow_unverified_plugins() {
-    return Err("当前窗口不能操作 Code 工作台".into());
-  }
-  #[cfg(desktop)]
-  { code_workbench::handle(app, webview, request).await }
-  #[cfg(not(desktop))]
-  {
-    let _ = (app, request);
-    Err("Code 工作台仅在桌面端提供".into())
-  }
-}
-
-#[tauri::command]
 async fn extension_workbench(
   app: AppHandle,
   mgr: State<'_, Arc<SessionManager>>,
@@ -4484,8 +4464,6 @@ pub fn run() {
       #[cfg(desktop)]
       let win_state_path = desktop_window_state_path(&app_data_dir);
       std::thread::spawn(move || cleanup_stale_dropped_attachments(cleanup_dir));
-      #[cfg(desktop)]
-      app.manage(code_workbench::CodeWorkbench::new(app_data_dir.join("code-workbench")));
       app.manage(workbench::Workbench::new(
         app_data_dir.join("workbench-extensions"),
         agent_plugins::allow_unverified_plugins(),
@@ -5140,7 +5118,6 @@ pub fn run() {
       export_diagnostic_bundle,
       submit_diagnostic_report,
       extension_workbench,
-      code_workbench_request,
       get_agent_plugins_snapshot,
       pick_agent_plugin_package,
       pick_agent_plugin_directory,
@@ -5171,8 +5148,6 @@ pub fn run() {
         if let Some(mgr) = app_handle.try_state::<Arc<SessionManager>>() {
           mgr.shutdown_local_services();
         }
-        #[cfg(desktop)]
-        app_handle.state::<code_workbench::CodeWorkbench>().stop();
         app_handle.state::<workbench::Workbench>().shutdown();
         extensions::on_app_exit();
         singbox_sidecar::shutdown_all();
