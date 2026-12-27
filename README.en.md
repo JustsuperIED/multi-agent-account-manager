@@ -124,6 +124,8 @@ Download from [GitHub Releases](https://github.com/ldjx7/multi-agent-account-man
 
 ## Workbench extensions
 
+On desktop, open **Plugin center → Workbench extensions → Code workbench and VSIX extensions** to install VSIX packages, search Open VSX and debug Node extensions. Install Text Lab to try a command from a chat message. Only install trusted extensions, as they run with your local user privileges. See the [Code workbench guide (Chinese)](docs/code-workbench.md).
+
 Open **Plugin center → Workbench extensions** to try the message statistics sample or import a local extension. Press Ctrl + K or ⌘ + K on desktop to find commands. See the [development guide (Chinese)](docs/workbench-extensions.md), [TypeScript definitions](extension-sdk/index.d.ts), and [examples](examples).
 
 ## Local Development

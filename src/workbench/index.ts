@@ -4,6 +4,7 @@ import type { AccountKey, ManagerSnapshot } from "../types";
 import sample from "../../examples/message-lab.dhx.json?raw";
 import desk from "../../examples/writing-desk.dhx.json?raw";
 import { mountView, type Control } from "./webview";
+import { bindCodeSearch, codeEntry, codeMenu, codePage, codePalette, codeReady, runCode } from "./code";
 import "./workbench.css";
 
 type Menu = "commandPalette" | "chatMessage" | "sidebar" | "tool";
@@ -28,6 +29,7 @@ interface Output { id: string; approval?: Approval | null; panel: { title?: stri
 interface Snapshot { items: Installed[] }
 type Page =
   | { kind: "manage" }
+  | { kind: "code" | "statusBar" }
   | { kind: "sidebar" }
   | { kind: "message"; text: string }
   | { kind: "review"; preview: Preview; raw: string }
@@ -83,6 +85,7 @@ export function paletteItems(query: string) {
   const items = contributions().filter(c => c.menu !== "chatMessage").map(c => ({
     label: c.title, tag: c.owner, action: "workbench-run", payload: c.command,
   }));
+  items.push(...codePalette());
   if (available) items.unshift({ label: t("管理工作台扩展"), tag: t("扩展"), action: "workbench", payload: "" });
   return items.filter(i => [i.label, i.tag, i.payload].some(s => s.toLowerCase().includes(query)));
 }
@@ -95,13 +98,13 @@ export function boundCommand(ev: KeyboardEvent) {
 }
 
 export function sidebarButton(): string {
-  if (!contributions().some(c => c.menu === "sidebar")) return "";
+  if (!codeReady() && !contributions().some(c => c.menu === "sidebar")) return "";
   return `<button type="button" class="wx-rail-util-btn" data-wb-sidebar title="${tr("工作台命令")}" aria-label="${tr("工作台命令")}">
     <span class="wx-rail-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3m6 0h4"/></svg></span></button>`;
 }
 
 export function messageButton(mid: string, owner: string, provider?: string): string {
-  if (!installed.some(i => i.enabled && i.manifest.contributes.commands.some(c => c.menu === "chatMessage"))) return "";
+  if (!codeReady() && !installed.some(i => i.enabled && i.manifest.contributes.commands.some(c => c.menu === "chatMessage"))) return "";
   const group = provider === undefined;
   return `<button class="${group ? "group-pin-icon-btn" : "mini-link-btn"}" data-wb-message="${esc(mid)}"
     data-wb-owner="${esc(owner)}" ${group ? "" : `data-wb-provider="${esc(provider)}"`}
@@ -201,6 +204,13 @@ export class WorkbenchView {
   }
 
   execute(command: string) {
+    if (command.startsWith("code:")) {
+      const message = this.page.kind === "message" ? this.page.text : undefined;
+      return this.task(async () => {
+        this.page = { kind: command === "code:status" ? "statusBar" : "code" };
+        this.notice = await runCode(command, message);
+      });
+    }
     const c = contributions().find(item => item.command === command);
     const p = this.page;
     if (!c) return;
@@ -243,9 +253,11 @@ export class WorkbenchView {
   private body(state: ManagerSnapshot): string {
     const p = this.page;
     switch (p.kind) {
+      case "code": return codePage();
+      case "statusBar": return `<strong>${tr("扩展状态栏命令")}</strong><div class="wb-actions">${codeMenu("statusBar")}</div>`;
       case "manage": {
         const lab = installed.find(i => i.manifest.id === "sample.message-lab");
-        return `<div class="modal-desc">${tr("安装本地扩展，为命令面板、侧边栏和聊天消息添加操作。")}</div>
+        return `${codeEntry()}<div class="modal-desc">${tr("安装本地扩展，为命令面板、侧边栏和聊天消息添加操作。")}</div>
           <div class="wb-actions">
             ${action("pick", t("导入 .dhx.json"), "", "primary")}
             ${!lab || lab.manifest.version === "1.0.0" ? action("demo", t(lab ? "更新示例 · 消息统计" : "试用示例 · 消息统计")) : ""}
@@ -258,7 +270,7 @@ export class WorkbenchView {
       case "message":
       case "sidebar":
         return `<div class="modal-desc">${p.kind === "message" ? tr("仅将这条消息的正文交给你选择的扩展。") : tr("选择要运行的侧边栏命令。")}</div>
-          <div class="plugins-scroll-list">${contributions().filter(c => c.menu === (p.kind === "message" ? "chatMessage" : "sidebar"))
+          <div class="plugins-scroll-list">${codeMenu(p.kind)}${contributions().filter(c => c.menu === (p.kind === "message" ? "chatMessage" : "sidebar"))
             .map(c => action("run", c.owner + "  ·  " + c.title, c.command)).join("")}</div>`;
       case "review": {
         const m = p.preview.manifest;
@@ -346,6 +358,7 @@ export class WorkbenchView {
 
   bind() {
     const p = this.page;
+    if (p.kind === "code") bindCodeSearch();
     document.querySelector<HTMLInputElement>("#wb-package")?.addEventListener("change", ev => {
       const file = (ev.currentTarget as HTMLInputElement).files?.[0];
       if (file) void this.task(async () => {

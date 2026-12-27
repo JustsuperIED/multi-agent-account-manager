@@ -39,3 +39,32 @@
   flex: none;
 }
 .wb-modal .wb-transfer { max-height: 36vh; unicode-bidi: plaintext; }
+.wb-code-intro, .wb-code-title {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+.wb-code-intro {
+  padding: 14px;
+  background: color-mix(in srgb, var(--accent, #298776) 8%, transparent);
+  border: 1px solid var(--border-subtle, #94a3b840);
+  border-radius: 12px;
+  justify-content: space-between;
+}
+.wb-code-intro .modal-hint { margin-top: 4px; }
+.wb-code-title strong { font-size: 18px; }
+.wb-code-note {
+  border-inline-start: 3px solid #bd8122;
+  padding: 8px 12px;
+  font-size: 13px;
+  line-height: 1.7;
+  background: #c5902914;
+}
+.wb-code-output .wb-output { max-height: 24vh; }
+.glass-topbar-right .wb-code-chip { max-width: 120px; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 1100px) {
+  .glass-topbar-right .wb-code-chip { display: none; }
+}
+.wb-code-search { display: flex; gap: 8px; align-items: center; }
+.wb-code-search .modal-input { min-width: 0; flex: 1; }

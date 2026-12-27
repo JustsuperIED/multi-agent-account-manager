@@ -1,4 +1,6 @@
-# 叠号工作台扩展开发指南
+# 叠号 QuickJS 工作台扩展开发指南
+
+要安装 VSIX、运行 Node 扩展或打开完整的编辑器和调试器，请使用桌面端的 [Code 工作台](code-workbench.md)。本文介绍轻量的 `.dhx.json` 扩展。
 
 工作台扩展为单聊、群聊、侧边栏和命令面板添加功能。要接入一个新的 AI 服务，请继续使用 [DAP 协议插件](agent-plugin-system-design.md)。两套插件使用独立的安装目录和生命周期。工作台扩展可以请求已安装的协议服务处理文本。
 
@@ -156,4 +158,4 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml --lib workbench::tests
 cargo test --locked --manifest-path src-tauri/Cargo.toml --test workbench_process
 ```
 
-本规范使用叠号自己的 SDK，不支持直接运行 VS Code 的 `.vsix` 包。当前仍缺少 Node.js 运行时、可自带脚本的 Webview、完整编辑器 API、插件调试器和工作台在线市场。
+工作台按包格式选择宿主。本文中的 `diehao.extension/1` 使用独立的 QuickJS API。标准 VSIX 使用 [Code OSS 和 Node 宿主](code-workbench.md)。

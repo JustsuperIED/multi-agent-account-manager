@@ -1,0 +1,32 @@
+{
+  "name": "code-text-lab",
+  "displayName": "叠号 · 文本实验室",
+  "version": "1.0.0",
+  "publisher": "diehao-samples",
+  "license": "Apache-2.0",
+  "engines": { "vscode": "^1.96.0" },
+  "main": "./extension.js",
+  "extensionKind": ["workspace"],
+  "capabilities": { "untrustedWorkspaces": { "supported": true } },
+  "files": ["extension.js", "README.md", "LICENSE"],
+  "categories": ["Other"],
+  "contributes": {
+    "commands": [
+      { "command": "textLab.open", "title": "Text Lab · 打开交互面板" },
+      { "command": "textLab.clean", "title": "Text Lab · 整理选中消息" }
+    ],
+    "menus": { "editor/context": [{ "command": "textLab.open", "when": "editorHasSelection", "group": "navigation" }] },
+    "keybindings": [{ "command": "textLab.open", "key": "ctrl+alt+l", "mac": "cmd+alt+l" }],
+    "configuration": {
+      "title": "Text Lab",
+      "properties": { "textLab.collapseSpaces": { "type": "boolean", "default": true, "description": "合并连续空白" } }
+    }
+  },
+  "diehao": {
+    "commands": [
+      { "command": "textLab.open", "menu": "sidebar" },
+      { "command": "textLab.open", "menu": "statusBar" },
+      { "command": "textLab.clean", "menu": "chatMessage" }
+    ]
+  }
+}

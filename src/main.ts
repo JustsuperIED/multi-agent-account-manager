@@ -55,6 +55,7 @@ import {
   WorkbenchView, startWorkbench, observeAccount, paletteItems, boundCommand,
   messageButton, selectedMessage, sidebarButton,
 } from "./workbench";
+import { initCodeWorkbench, codeStatusBar } from "./workbench/code";
 import {
   mountPluginFpView,
   navigatePluginFpView,
@@ -7369,6 +7370,7 @@ function renderDesktopTopCapsuleBar(state: ManagerSnapshot): string {
         </div>
       </div>
       <div class="glass-topbar-right">
+        ${codeStatusBar()}
         ${(() => {
           const cuEnabled = Boolean(state.settings.computerUse?.enabled);
           if (!cuEnabled && remoteCount <= 0) return "";
@@ -23978,6 +23980,9 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   });
 
   if (modal.kind === "workbench") modal.view.bind();
+  document.querySelectorAll<HTMLElement>("[data-code-action]").forEach(button => {
+    button.onclick = () => void openWorkbench("run", button.dataset.codeAction);
+  });
   document.querySelector("[data-wb-manage]")?.addEventListener("click", () => void openWorkbench("manage"));
   document.querySelector("[data-wb-sidebar]")?.addEventListener("click", () => void openWorkbench("sidebar"));
   bindPluginsModalEvents({
@@ -36556,7 +36561,11 @@ async function bootstrap(): Promise<void> {
     renderFatalBootstrapError(error);
     return;
   }
+  const desktopWorkbench = !isMobilePlatform(snapshot.platform);
   void startWorkbench(snapshot.activeAccount).then(changed => {
+    if (desktopWorkbench) void initCodeWorkbench(() => {
+      if (modal.kind === "none" || modal.kind === "workbench") rerenderPreservingScroll();
+    });
     if (changed && modal.kind === "none") rerenderPreservingScroll();
   }).catch(() => { /* Local extensions are unavailable on restricted builds. */ });
   document.addEventListener("click", ev => {
